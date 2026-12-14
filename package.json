@@ -1,0 +1,52 @@
+{
+  "name": "net-anchor",
+  "version": "0.1.0",
+  "private": true,
+  "description": "NetAnchor - 本地网络锚点控制台（Electron + sing-box sidecar）",
+  "main": "./out/main/index.js",
+  "type": "module",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "dev": "electron-vite dev",
+    "preview": "electron-vite preview",
+    "build": "npm run typecheck && electron-vite build",
+    "typecheck": "npm run typecheck:node && npm run typecheck:web",
+    "typecheck:node": "tsc -p tsconfig.node.json --noEmit",
+    "typecheck:web": "vue-tsc -p tsconfig.web.json --noEmit",
+    "rebuild:native": "electron-rebuild -f -w better-sqlite3",
+    "smoke": "npm run build && electron out/main/index.js --smoke",
+    "smoke:app": "npm run build && electron out/main/index.js --smoke",
+    "e2e": "npm run build && electron out/main/index.js --e2e",
+    "e2e:live": "npm run build && electron out/main/index.js --live",
+    "shot": "npm run build && electron out/main/index.js --shot=.verify/screenshot.png",
+    "seed": "npm run build && electron out/main/index.js --seed",
+    "verify": "npm run typecheck && npm run e2e && npm run e2e:live",
+    "pack:win": "npm run build && electron-builder --win --x64",
+    "clean:procs": "taskkill /F /IM electron.exe /T & taskkill /F /IM sing-box.exe /T",
+    "clean:runtime": "node scripts/clean-runtime.mjs"
+  },
+  "dependencies": {
+    "@lucide/vue": "^1.88.0",
+    "better-sqlite3": "^13.2.0",
+    "vue": "^3.5.47"
+  },
+  "devDependencies": {
+    "@electron/rebuild": "^4.2.1",
+    "@tailwindcss/vite": "^4.3.5",
+    "@types/better-sqlite3": "^9.6.0",
+    "@types/node": "^24.9.2",
+    "@vitejs/plugin-vue": "^6.1.1",
+    "electron": "^45.6.1",
+    "electron-builder": "^26.18.0",
+    "electron-vite": "^6.0.0",
+    "tailwindcss": "^4.3.5",
+    "typescript": "^5.9.3",
+    "vite": "^8.4.1",
+    "vue-tsc": "^3.4.1"
+  },
+  "allowScripts": {
+    "better-sqlite3@13.2.0": true
+  }
+}

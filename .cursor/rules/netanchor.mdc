@@ -1,0 +1,45 @@
+---
+description: NetAnchor 工程开发规范（强制）
+globs:
+  - "**/*.ts"
+  - "**/*.vue"
+  - "**/*.css"
+  - "**/*.json"
+  - "**/*.md"
+alwaysApply: true
+---
+
+# NetAnchor 强制规范
+
+完整版见 `AGENTS.md`。以下是任何改动都必须满足的红线：
+
+## 技术栈锁定
+- Electron + Node.js + TypeScript + SQLite（`better-sqlite3`）
+- Vue 3 Composition API `<script setup>` + Vite（`electron-vite`）+ Tailwind v4 + `@lucide/vue`
+- 代理数据面仅用本地 `sing-box` sidecar 子进程。**禁止**引入任何第三方代理 SDK
+- 视觉：深色 HUD / DevOps 仪表盘（底 `#07090e`，边 `#1c2432`，强调 `#22d3ee`）
+
+## 路径隔离红线
+- 所有运行时产物（DB、JSON 配置、日志、二进制）**只能**放在 `./runtime/`
+- 路径一律通过 `src/main/paths.ts:getRuntimePaths()` 获取，禁止硬编码
+- **禁止**写入 `C:\Users\...\AppData`。Electron 的 `userData`/`sessionData`/`crashDumps` 已在启动时重定向至 `runtime/userdata`
+- 来自渲染进程的路径参数必须经 `isInsideRuntime()` 校验
+
+## 确定性安全门禁
+- 配置生成顺序不可变更：参数校验 → 端口占用探测 → 构建 → 结构自检 → 序列化 → 严格 JSON 解析 → 写 `.tmp` → `sing-box check` → `rename` 原子替换
+- 任一步失败时 `active_config.json` 必须保持原样
+- sidecar 自身持有端口时（重启/重载）必须传 `portsHeldBySelf: true`，否则会误判为冲突
+- 激活语义：**先落盘成功、后写 `activeProfileId`**，避免留下"已激活但无配置"的悬空状态
+- IPC 必须走 `contextBridge` + `contextIsolation: true`；**严禁 `nodeIntegration: true`**
+- 通道名只从 `src/shared/ipc.ts:IPC_CHANNELS` 取；handler 一律返回 `IpcResult<T>`
+- 凭据（UUID/密码）永不下发渲染进程，只给 `secretSet: boolean`；编辑留空 = 保持原值
+- 主进程 handler 必须经 `guard()` 收敛异常，不得裸抛
+- 向渲染进程推送事件必须走 `safeSend()`（窗口可能在 sidecar 退出事件到达前已销毁）
+
+## 分层约束
+- `index.ts` 只负责生命周期与窗口装配；自检/验证逻辑放 `verify.ts`
+- 主进程分层：`paths / logger / store / configBuilder / configWriter / sidecar / profileService / settingsService / ipc / verify`，禁止跨层直连
+- 渲染进程状态集中在 `stores/app.ts`，组件不直接调 `window.netanchor`
+
+## 提交前验收
+`npm run typecheck` && `npm run build` && `npm run smoke:app` && `npm run e2e` && `npm run e2e:live` 全部通过。

@@ -1,0 +1,184 @@
+@import 'tailwindcss';
+
+/* ===== NetAnchor 深色 HUD 设计令牌 ===== */
+@theme {
+  --color-hud-bg: #07090e;
+  --color-hud-panel: #0c1018;
+  --color-hud-panel-2: #11161f;
+  --color-hud-line: #1c2432;
+  --color-hud-line-strong: #2a3547;
+  --color-hud-text: #c7d2e0;
+  --color-hud-dim: #6d7b91;
+  --color-hud-accent: #22d3ee;
+  --color-hud-accent-dim: #0e7490;
+  --color-hud-ok: #34d399;
+  --color-hud-warn: #fbbf24;
+  --color-hud-danger: #f87171;
+  --font-mono: 'JetBrains Mono', 'Cascadia Mono', 'Consolas', ui-monospace, monospace;
+}
+
+html,
+body,
+#app {
+  height: 100%;
+  margin: 0;
+  overflow: hidden;
+}
+
+body {
+  font-family:
+    'Inter', -apple-system, 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  font-size: 13px;
+  /* 顶部为自绘标题栏预留拖拽区 */
+  -webkit-app-region: no-drag;
+}
+
+/* 细滚动条，贴合控制台质感 */
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #253040;
+  border-radius: 4px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: #33425a;
+}
+
+/* 可拖拽的窗口标题区 */
+.drag-region {
+  -webkit-app-region: drag;
+}
+.no-drag {
+  -webkit-app-region: no-drag;
+}
+
+/* ===== 复用的 HUD 原子类 ===== */
+@utility hud-panel {
+  background: linear-gradient(180deg, #0d1219 0%, #0a0e15 100%);
+  border: 1px solid var(--color-hud-line);
+  border-radius: 6px;
+}
+
+@utility hud-label {
+  font-size: 10px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: var(--color-hud-dim);
+  font-weight: 600;
+}
+
+@utility hud-mono {
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+}
+
+/* 状态点脉冲 */
+@keyframes hud-pulse {
+  0%,
+  100% {
+    opacity: 1;
+    box-shadow: 0 0 0 0 currentColor;
+  }
+  50% {
+    opacity: 0.65;
+    box-shadow: 0 0 0 3px transparent;
+  }
+}
+.hud-live {
+  animation: hud-pulse 1.8s ease-in-out infinite;
+}
+
+/* 背景网格，营造仪表盘底噪 */
+.hud-grid-bg {
+  background-image:
+    linear-gradient(rgba(34, 211, 238, 0.035) 1px, transparent 1px),
+    linear-gradient(90deg, rgba(34, 211, 238, 0.035) 1px, transparent 1px);
+  background-size: 32px 32px;
+}
+
+/* 表单控件统一样式 */
+@utility hud-input {
+  width: 100%;
+  background: #080c12;
+  border: 1px solid var(--color-hud-line-strong);
+  border-radius: 4px;
+  padding: 7px 10px;
+  color: var(--color-hud-text);
+  font-size: 13px;
+  outline: none;
+  transition: border-color 120ms ease;
+}
+.hud-input:focus {
+  border-color: var(--color-hud-accent-dim);
+  box-shadow: 0 0 0 3px rgba(34, 211, 238, 0.09);
+}
+.hud-input:disabled {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+.hud-input::placeholder {
+  color: #4a576b;
+}
+
+@utility hud-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 4px;
+  border: 1px solid var(--color-hud-line-strong);
+  background: #141a24;
+  color: var(--color-hud-text);
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition:
+    background 120ms ease,
+    border-color 120ms ease,
+    color 120ms ease;
+  white-space: nowrap;
+}
+.hud-btn:hover:not(:disabled) {
+  background: #1b2331;
+  border-color: #3a4a63;
+}
+.hud-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+@utility hud-btn-primary {
+  border-color: var(--color-hud-accent-dim);
+  background: rgba(34, 211, 238, 0.12);
+  color: #67e8f9;
+}
+.hud-btn-primary:hover:not(:disabled) {
+  background: rgba(34, 211, 238, 0.2);
+  border-color: var(--color-hud-accent);
+}
+
+@utility hud-btn-danger {
+  border-color: #7f1d1d;
+  background: rgba(248, 113, 113, 0.1);
+  color: #fca5a5;
+}
+.hud-btn-danger:hover:not(:disabled) {
+  background: rgba(248, 113, 113, 0.18);
+  border-color: #b91c1c;
+}
+
+/* 过渡 */
+.fade-enter-active,
+.fade-leave-active {
+  transition: opacity 140ms ease;
+}
+.fade-enter-from,
+.fade-leave-to {
+  opacity: 0;
+}

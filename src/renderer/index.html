@@ -1,0 +1,96 @@
+<!doctype html>
+<html lang="zh-CN" class="dark">
+  <head>
+    <meta charset="UTF-8" />
+    <title>NetAnchor</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self' data:; connect-src 'self' ws://127.0.0.1:* ws://localhost:* http://127.0.0.1:* http://localhost:*; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <style>
+      /* 首屏兜底样式：即使外部 CSS 未加载，也不应出现刺眼白屏 */
+      html,
+      body {
+        margin: 0;
+        height: 100%;
+        background: #07090e;
+        color: #c7d2e0;
+      }
+      #boot-fallback {
+        display: none;
+        font: 13px/1.8 system-ui, -apple-system, 'Segoe UI', 'Microsoft YaHei', sans-serif;
+        padding: 56px;
+      }
+      #boot-fallback h2 {
+        color: #f87171;
+        font-size: 15px;
+        margin: 0 0 12px;
+      }
+      #boot-fallback code {
+        color: #22d3ee;
+      }
+      #boot-fallback .hint {
+        color: #6d7b91;
+        margin: 6px 0 0;
+      }
+      #boot-fallback pre {
+        background: #0c1018;
+        border: 1px solid #1c2432;
+        border-radius: 4px;
+        padding: 10px 12px;
+        margin: 14px 0 0;
+        color: #94a3b8;
+        white-space: pre-wrap;
+        word-break: break-all;
+        font-size: 11px;
+      }
+    </style>
+  </head>
+  <body class="bg-[#07090e] text-slate-200 antialiased">
+    <div id="app"></div>
+
+    <!--
+      启动自检：Vue 未能挂载时给出可读原因，而不是留下一片白屏。
+      白屏无法自证原因，排查成本极高，因此这里主动暴露失败信号。
+    -->
+    <div id="boot-fallback">
+      <h2>界面未能启动</h2>
+      <p class="hint">前端资源加载或执行失败。常见原因：dev server 未就绪、端口被占用、上次构建的产物已失效。</p>
+      <p class="hint" id="boot-url"></p>
+      <pre id="boot-detail"></pre>
+      <p class="hint">
+        开发模式请结束残留的 electron / sing-box 进程后重新 <code>npm run dev</code>；<br />
+        生产模式请重新 <code>npm run build</code>。
+      </p>
+    </div>
+
+    <script>
+      // 记录资源加载失败，供自检面板展示
+      window.__bootErrors = []
+      window.addEventListener('error', function (e) {
+        var detail = e.message || (e.target && (e.target.src || e.target.href)) || 'unknown'
+        window.__bootErrors.push(String(detail))
+      }, true)
+
+      // 8 秒内 Vue 仍未挂载 → 判定启动失败并展示原因
+      setTimeout(function () {
+        var app = document.getElementById('app')
+        var mounted = app && app.childElementCount > 0
+        if (mounted) return
+        var panel = document.getElementById('boot-fallback')
+        if (!panel) return
+        panel.style.display = 'block'
+        document.getElementById('boot-url').textContent = '当前地址：' + location.href
+        var detail = document.getElementById('boot-detail')
+        if (window.__bootErrors.length) {
+          detail.textContent = window.__bootErrors.join('\n')
+        } else {
+          detail.textContent = '未捕获到脚本错误，可能是模块资源请求失败（请打开开发者工具查看 Network）。'
+        }
+      }, 8000)
+    </script>
+
+    <script type="module" src="/src/main.ts"></script>
+  </body>
+</html>

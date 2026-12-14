@@ -1,0 +1,55 @@
+# NetAnchor 绿色免安装打包配置
+#
+# 设计要点：
+# 1. 只打 out/ 与 package.json，绝不打入 runtime/（开发期数据库、日志、缓存）
+# 2. better-sqlite3 是原生模块，必须 asarUnpack 才能被 require
+# 3. sing-box.exe 通过 extraResources 放到 exe 同级 runtime/bin/，
+#    与 src/main/index.ts 的 dirname(app.getPath('exe'))/runtime 完全一致
+# 4. target 用 zip，产出 dist/win-unpacked/ 绿色目录，避免安装到 Program Files
+#    导致 runtime/ 无写入权限
+
+appId: com.qingsys.netanchor
+productName: NetAnchor
+
+directories:
+  output: dist
+  buildResources: build
+
+# 仅打包构建产物 + 主进程外部依赖，排除开发期 runtime 目录
+#
+# 说明：vue / @lucide/vue 已被 Vite 打进 out/renderer，无需 node_modules。
+# 主进程经 externalizeDepsPlugin 处理，better-sqlite3 必须作为外部依赖随包。
+# 显式列目录而非 node_modules/**/*，避免把 devDependencies 一并带入。
+files:
+  - out/**/*
+  - package.json
+  - node_modules/better-sqlite3/**/*
+  - node_modules/node-addon-api/**/*
+  - '!runtime/**'
+  - '!dist/**'
+  - '!src/**'
+  - '!scripts/**'
+
+# better-sqlite3 的 .node 原生二进制必须解包到 asar 外才能加载
+asarUnpack:
+  - '**/*.node'
+
+# 禁用原生模块重编译：
+# better-sqlite3 13.x 使用 Node-API 预编译二进制（prebuilds/win32-x64.node），
+# ABI 跨 Node/Electron 版本稳定，无需 node-gyp 从源码重建。
+# 启用重建会要求本机安装 Visual Studio，纯属多余依赖。
+npmRebuild: false
+
+# sing-box 二进制放在 exe 同级 runtime/bin/ 下
+# to 中的 ../ 相对 resources 目录，最终落到 dist/win-unpacked/runtime/bin/
+extraResources:
+  - from: runtime/bin/sing-box.exe
+    to: ../runtime/bin/sing-box.exe
+
+win:
+  target:
+    - target: zip
+      arch:
+        - x64
+  # 绿色便携：不需要安装程序，直接解压即用
+  requestedExecutionLevel: asInvoker
