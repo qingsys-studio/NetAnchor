@@ -17,6 +17,8 @@ import { runE2eCheck, runLiveCheck, runSmokeCheck, seedDemoData } from './verify
 const currentDir = dirname(fileURLToPath(import.meta.url))
 
 const isDev = !app.isPackaged
+// 任务栏分组要在创建窗口前绑定到安装包 appId，否则 Windows 继续用 Electron 默认图标
+if (app.isPackaged) app.setAppUserModelId('com.qingsys.netanchor')
 // 验证类参数仅开发态有意义：打包后传入这些参数不得影响生产行为
 // （否则用户可用 --smoke 等参数绕过单实例锁与路径隔离）
 const isSmokeRun = isDev && process.argv.includes('--smoke')
@@ -86,6 +88,9 @@ if (!gotLock) {
 }
 
 function resolveWindowIcon(): string | undefined {
+  // 打包后 ico 在 resources/icon.ico（extraResources），不在 asar 里的源码目录
+  const packaged = join(process.resourcesPath, 'icon.ico')
+  if (existsSync(packaged)) return packaged
   const candidates = [join(currentDir, '../../build/icon.ico'), join(process.cwd(), 'build/icon.ico')]
   return candidates.find((p) => existsSync(p))
 }

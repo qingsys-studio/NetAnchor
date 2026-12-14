@@ -42,23 +42,53 @@ if not errorlevel 1 (
   goto :fail
 )
 
+rem 版本号先写入 package.json，再判断工作区是否还有改动。只改版本时也要能提交。
+set "VER_FILE=%TEMP%\netanchor-version.txt"
+if exist "%VER_FILE%" del /q "%VER_FILE%"
+if "%NO_PAUSE%"=="1" (
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\prompt-version.ps1" -KeepCurrent -OutFile "%VER_FILE%"
+) else (
+  echo.
+  echo 安全检查已通过。
+  powershell -NoProfile -ExecutionPolicy Bypass -File "%~dp0scripts\prompt-version.ps1" -OutFile "%VER_FILE%"
+)
+if errorlevel 1 (
+  set "FAIL_MSG=[错误] 版本号未确认，已中止。"
+  goto :fail
+)
+set "APP_VERSION="
+set /p APP_VERSION=<"%VER_FILE%"
+if not defined APP_VERSION (
+  set "FAIL_MSG=[错误] 没有读到版本号，已中止。"
+  goto :fail
+)
+
+git status --porcelain -uall > "%STATUS_FILE%"
+if errorlevel 1 (
+  set "FAIL_MSG=[错误] 无法读取待提交列表，已中止。"
+  goto :fail
+)
 findstr /R "." "%STATUS_FILE%" >nul
 if errorlevel 1 (
   echo 当前工作区干净，无需提交
   goto :finish
 )
 
-if "%~1"=="" (
-  echo.
-  echo 安全检查已通过。
-  set /p "COMMIT_MSG=请输入提交说明（直接回车使用默认）: "
-) else if /I "%~1"=="--nopause" (
-  set "COMMIT_MSG="
+if "%NO_PAUSE%"=="1" (
+  if "%~1"=="" (
+    set "COMMIT_MSG=v%APP_VERSION%"
+  ) else if /I "%~1"=="--nopause" (
+    set "COMMIT_MSG=v%APP_VERSION%"
+  ) else (
+    set "COMMIT_MSG=%~1"
+  )
 ) else (
-  set "COMMIT_MSG=%~1"
+  echo.
+  set "COMMIT_MSG="
+  set /p "COMMIT_MSG=请输入提交说明（直接回车使用 v%APP_VERSION%）: "
 )
-if not defined COMMIT_MSG set "COMMIT_MSG=chore: update NetAnchor"
-if "%COMMIT_MSG%"=="" set "COMMIT_MSG=chore: update NetAnchor"
+if not defined COMMIT_MSG set "COMMIT_MSG=v%APP_VERSION%"
+if "%COMMIT_MSG%"=="" set "COMMIT_MSG=v%APP_VERSION%"
 
 echo.
 echo 提交说明: %COMMIT_MSG%
@@ -95,5 +125,6 @@ goto :finish
 :finish
 if exist "%STATUS_FILE%" del /q "%STATUS_FILE%"
 if exist "%GATE_FILE%" del /q "%GATE_FILE%"
+if exist "%VER_FILE%" del /q "%VER_FILE%"
 if "%NO_PAUSE%"=="0" pause
 exit /b %EXIT_CODE%
