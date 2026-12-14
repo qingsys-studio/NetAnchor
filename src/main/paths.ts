@@ -43,7 +43,16 @@ function resolveProjectRoot(): string {
  * 它们绝不能与正常运行的实例共用数据库、配置与 Chromium profile，
  * 否则会抢锁、污染缓存，甚至把渲染进程搞崩（表现为窗口纯白、按钮全无响应）。
  */
+function portableLauncherDir(): string | null {
+  const dir = process.env.PORTABLE_EXECUTABLE_DIR?.trim()
+  return app.isPackaged && dir ? dir : null
+}
+
 function resolveRuntimeRoot(): string {
+  // 单文件 exe 会把程序解压到临时目录，进程退出后整目录删除。
+  // 数据库必须放在用户双击的那个 exe 旁边，不能跟着临时目录一起被删掉。
+  const launcherDir = portableLauncherDir()
+  if (launcherDir) return join(launcherDir, 'runtime')
   // 打包后：可执行文件同级 runtime/，仍然不碰系统盘用户目录
   if (app.isPackaged) {
     return join(dirname(app.getPath('exe')), 'runtime')
@@ -61,9 +70,11 @@ export function getRuntimePaths(): RuntimePaths {
   // Phase 2 起统一使用 runtime/configs/（原 config/ 保留兼容读取）
   const configDir = join(root, 'configs')
   const logDir = join(root, 'logs')
-  // 验证模式复用真实的二进制目录（二进制是只读依赖，不需要隔离）
-  const binDir =
-    process.env.NETANCHOR_VERIFY === '1' && !app.isPackaged
+  // 单文件启动时，sing-box 在本次解压目录里，不在用户保存的 runtime 下
+  const launcherDir = portableLauncherDir()
+  const binDir = launcherDir
+    ? join(dirname(app.getPath('exe')), 'runtime', 'bin')
+    : process.env.NETANCHOR_VERIFY === '1' && !app.isPackaged
       ? join(resolveProjectRoot(), 'runtime', 'bin')
       : join(root, 'bin')
 

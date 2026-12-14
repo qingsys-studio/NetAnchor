@@ -5,8 +5,8 @@
 # 2. better-sqlite3 是原生模块，必须 asarUnpack 才能被 require
 # 3. sing-box.exe 通过 extraResources 放到 exe 同级 runtime/bin/，
 #    与 src/main/index.ts 的 dirname(app.getPath('exe'))/runtime 完全一致
-# 4. target 用 zip，产出 dist/win-unpacked/ 绿色目录，避免安装到 Program Files
-#    导致 runtime/ 无写入权限
+# 4. target 用 portable，产出 dist/NetAnchor.exe 这一个文件。
+#    不安装到 Program Files。运行数据写在该 exe 旁边的 runtime/。
 
 appId: com.qingsys.netanchor
 productName: NetAnchor
@@ -47,9 +47,13 @@ extraResources:
     to: ../runtime/bin/sing-box.exe
 
 win:
+  icon: build/icon.ico
   target:
-    - target: zip
+    - target: portable
       arch:
         - x64
-  # 绿色便携：不需要安装程序，直接解压即用
   requestedExecutionLevel: asInvoker
+
+# 用户拿到的就是这一个文件，不再把 win-unpacked 里的 dll 当成交付物
+portable:
+  artifactName: NetAnchor.exe

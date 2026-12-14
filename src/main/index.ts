@@ -1,4 +1,5 @@
 import { app, BrowserWindow, dialog, nativeTheme, shell } from 'electron'
+import { existsSync } from 'node:fs'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { appVersion, ensureRuntimeDirs, getRuntimePaths, redirectUserData } from './paths'
@@ -84,6 +85,11 @@ if (!gotLock) {
   })
 }
 
+function resolveWindowIcon(): string | undefined {
+  const candidates = [join(currentDir, '../../build/icon.ico'), join(process.cwd(), 'build/icon.ico')]
+  return candidates.find((p) => existsSync(p))
+}
+
 function createWindow(): BrowserWindow {
   const win = new BrowserWindow({
     width: 1360,
@@ -92,6 +98,7 @@ function createWindow(): BrowserWindow {
     minHeight: 720,
     show: false,
     backgroundColor: '#07090e',
+    icon: resolveWindowIcon(),
     autoHideMenuBar: true,
     titleBarStyle: 'hidden',
     titleBarOverlay: { color: '#07090e', symbolColor: '#8b98ad', height: 38 },

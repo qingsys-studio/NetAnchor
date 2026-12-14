@@ -39,19 +39,21 @@ if errorlevel 1 (
   goto :fail
 )
 
-if not exist "%DIST_DIR%\win-unpacked\NetAnchor.exe" (
-  set "FAIL_MSG=[错误] 缺少产物 %DIST_DIR%\win-unpacked\NetAnchor.exe。"
+if not exist "%DIST_DIR%\NetAnchor.exe" (
+  set "FAIL_MSG=[错误] 未生成 %DIST_DIR%\NetAnchor.exe。"
   goto :fail
 )
 if not exist "%DIST_DIR%\win-unpacked\runtime\bin\sing-box.exe" (
-  set "FAIL_MSG=[错误] 缺少产物 %DIST_DIR%\win-unpacked\runtime\bin\sing-box.exe。"
+  set "FAIL_MSG=[错误] 安装包内缺少 sing-box.exe。"
   goto :fail
 )
 
+rem 交付物只留 dist\NetAnchor.exe。win-unpacked 是打包中间目录。
+rmdir /s /q "%DIST_DIR%\win-unpacked" >nul 2>&1
+del /q "%DIST_DIR%\*.yml" "%DIST_DIR%\*.yaml" "%DIST_DIR%\*.zip" "%DIST_DIR%\*.blockmap" >nul 2>&1
+
 echo.
-echo 绿色版目录: %DIST_DIR%\win-unpacked
-echo 程序路径: %DIST_DIR%\win-unpacked\NetAnchor.exe
-echo 压缩包: %DIST_DIR%\NetAnchor-0.1.0-win.zip
+echo 程序: %DIST_DIR%\NetAnchor.exe
 echo.
 echo [完成] 打包成功。
 goto :finish
