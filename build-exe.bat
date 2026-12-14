@@ -60,7 +60,7 @@ if errorlevel 1 (
   goto :fail
 )
 
-set "OUT_EXE=%DIST_DIR%\NetAnchor-%APP_VERSION%.exe"
+set "OUT_EXE=%DIST_DIR%\NetAnchor-Setup-%APP_VERSION%.exe"
 if not exist "%OUT_EXE%" (
   set "FAIL_MSG=[错误] 未生成 %OUT_EXE%。"
   goto :fail
@@ -74,13 +74,18 @@ if not exist "%DIST_DIR%\win-unpacked\resources\icon.ico" (
   goto :fail
 )
 
-rem 交付物只留带版本号的 exe。win-unpacked 是打包中间目录。
+rem 交付物只留安装包。win-unpacked 是打包中间目录，旧的免安装 exe 不能再留下。
 rmdir /s /q "%DIST_DIR%\win-unpacked" >nul 2>&1
 del /q "%DIST_DIR%\*.yml" "%DIST_DIR%\*.yaml" "%DIST_DIR%\*.zip" "%DIST_DIR%\*.blockmap" >nul 2>&1
 if exist "%DIST_DIR%\NetAnchor.exe" del /q "%DIST_DIR%\NetAnchor.exe" >nul 2>&1
+for %%F in ("%DIST_DIR%\NetAnchor-*.exe") do (
+  echo %%~nxF | findstr /I /B /C:"NetAnchor-Setup-" >nul
+  if errorlevel 1 del /q "%%F" >nul 2>&1
+)
 
 echo.
-echo 程序: %OUT_EXE%
+echo 安装包: %OUT_EXE%
+echo 双击后选择安装目录。
 echo.
 echo [完成] 打包成功。
 goto :finish

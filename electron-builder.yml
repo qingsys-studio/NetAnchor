@@ -1,12 +1,12 @@
-# NetAnchor 绿色免安装打包配置
+# NetAnchor Windows 安装包配置
 #
 # 设计要点：
 # 1. 只打 out/ 与 package.json，绝不打入 runtime/（开发期数据库、日志、缓存）
 # 2. better-sqlite3 是原生模块，必须 asarUnpack 才能被 require
-# 3. sing-box.exe 通过 extraResources 放到 exe 同级 runtime/bin/，
-#    与 src/main/index.ts 的 dirname(app.getPath('exe'))/runtime 完全一致
-# 4. target 用 portable，产出 dist/NetAnchor-${version}.exe 这一个文件。
-#    不安装到 Program Files。运行数据写在该 exe 旁边的 runtime/。
+# 3. sing-box.exe 通过 extraResources 放到安装目录 runtime/bin/，
+#    与打包后 dirname(app.getPath('exe'))/runtime 一致
+# 4. target 用 nsis。交付物是 dist/NetAnchor-Setup-${version}.exe。
+#    双击后选择安装目录，不直接打开主界面。
 
 appId: com.qingsys.netanchor
 productName: NetAnchor
@@ -52,11 +52,23 @@ extraResources:
 win:
   icon: build/icon.ico
   target:
-    - target: portable
+    - target: nsis
       arch:
         - x64
   requestedExecutionLevel: asInvoker
+  artifactName: NetAnchor-Setup-${version}.${ext}
 
-# 用户拿到的就是这一个文件，不再把 win-unpacked 里的 dll 当成交付物
-portable:
-  artifactName: NetAnchor-${version}.exe
+# 与 myLedger 相同：向导安装，允许改安装目录。运行数据写在所选目录的 runtime/。
+nsis:
+  oneClick: false
+  perMachine: false
+  allowElevation: true
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: NetAnchor
+  uninstallDisplayName: NetAnchor ${version}
+  deleteAppDataOnUninstall: false
+  installerLanguages:
+    - zh_CN
+  displayLanguageSelector: false
