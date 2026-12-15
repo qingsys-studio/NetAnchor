@@ -59,6 +59,46 @@ export function buildSnapshot(): BackupSnapshot {
   }
 }
 
+const AUTO_BACKUP_KEEP = 5
+let autoBackupTimer: NodeJS.Timeout | null = null
+
+function autoStamp(date: Date): string {
+  const pad = (n: number): string => String(n).padStart(2, '0')
+  return `${date.getFullYear()}${pad(date.getMonth() + 1)}${pad(date.getDate())}-${pad(date.getHours())}${pad(date.getMinutes())}${pad(date.getSeconds())}`
+}
+
+function writeAutoBackup(): void {
+  const dir = backupDir()
+  const fileName = `auto-${autoStamp(new Date())}.json`
+  const fullPath = join(dir, fileName)
+  const snapshot = buildSnapshot()
+  writeFileSync(fullPath, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8')
+
+  const autos = readdirSync(dir)
+    .filter((name) => name.startsWith('auto-') && name.endsWith('.json'))
+    .map((name) => ({ name, mtime: statSync(join(dir, name)).mtimeMs }))
+    .sort((a, b) => b.mtime - a.mtime)
+  for (const old of autos.slice(AUTO_BACKUP_KEEP)) {
+    rmSync(join(dir, old.name))
+  }
+  logger.info('backup', `自动备份 ${fileName}（保留最近 ${AUTO_BACKUP_KEEP} 份）`)
+}
+
+/** 增删改成功后异步落一份 schema 2 快照。只清理 auto-*，不动手动导出的文件。 */
+export function scheduleAutoBackup(): void {
+  if (autoBackupTimer) clearTimeout(autoBackupTimer)
+  autoBackupTimer = setTimeout(() => {
+    autoBackupTimer = null
+    try {
+      writeAutoBackup()
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      logger.error('backup', `自动备份失败: ${message}`)
+    }
+  }, 400)
+  if (typeof autoBackupTimer.unref === 'function') autoBackupTimer.unref()
+}
+
 /** 一键导出，返回落盘信息 */
 export function exportSnapshot(): BackupFileInfo {
   const snapshot = buildSnapshot()

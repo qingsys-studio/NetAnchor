@@ -134,6 +134,11 @@ export async function runBitbrowserCheck(): Promise<[string, boolean][]> {
       '代理账密已清空',
       payload?.proxyUserName === '' && payload?.proxyPassword === '',
     ])
+    const ids = payload?.ids
+    checks.push([
+      '代理载荷使用 ids 数组',
+      Array.isArray(ids) && ids.length === 1 && ids[0] === s1.bitbrowserId,
+    ])
 
     // ---- 5) 启动窗口载荷正确性 ----
     const launched = await bitbrowser.launchProfile(s1, { port: mock.port })

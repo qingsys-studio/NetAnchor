@@ -1,6 +1,8 @@
 import { DEFAULT_SETTINGS, LOG_LEVELS, type AppSettings, type LogLevel } from '@shared/domain'
 import { fail, succeed, validateListenAddress, type FieldError, type ValidationResult } from '@shared/validate'
-import { readSettings, writeSettings } from './store'
+import { logger } from './logger'
+import { probePort } from './portProbe'
+import { hasSettingKey, readSettings, writeSettings } from './store'
 
 function coercePort(raw: unknown, path: string, errors: FieldError[]): number {
   const num = typeof raw === 'string' ? Number(raw.trim()) : raw
@@ -113,4 +115,27 @@ export const settingsService = {
   defaults(): AppSettings {
     return { ...DEFAULT_SETTINGS }
   },
+}
+
+/**
+ * 只有新建库（还没有 controlPort 这一行）才探测。
+ * 已经保存过的端口保持不动，避免把用户改过的 9090 悄悄换掉。
+ * 19090-19099 全被占用时仍写入 19090，让后续启动走正常的端口冲突提示。
+ */
+export async function ensureFreshControlPort(): Promise<void> {
+  if (hasSettingKey('controlPort')) return
+  let chosen = DEFAULT_SETTINGS.controlPort
+  for (let port = 19090; port <= 19099; port++) {
+    const probe = await probePort('127.0.0.1', port, 'tcp')
+    if (probe.available) {
+      chosen = port
+      break
+    }
+  }
+  const saved = settingsService.update({ controlPort: chosen })
+  if (!saved.ok) {
+    logger.error('settings', `默认控制端口写入失败: ${saved.errors[0]?.message ?? '未知原因'}`)
+    return
+  }
+  logger.info('settings', `新数据库控制端口定为 ${chosen}`)
 }

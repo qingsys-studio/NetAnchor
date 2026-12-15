@@ -16,6 +16,8 @@ import { logger, logBus } from './logger'
 import { listeningPids, probeAppPorts } from './portProbe'
 import { profileService } from './profileService'
 import { settingsService } from './settingsService'
+import { scheduleEnabledHealthRefresh } from './healthRefresh'
+import { prepareRuntimeConfig } from './slotReconcile'
 import { sidecar } from './sidecar'
 
 /** 统一错误包装，保证渲染进程永远拿到结构化结果而不抛异常 */
@@ -253,17 +255,18 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
   // ---- sidecar 控制 ----
   ipcMain.handle(IPC_CHANNELS.sidecarStart, () =>
     guard<SidecarStatus>('ipc.sidecar.start', async () => {
-      const settings = settingsService.get()
-      const active = settings.activeProfileId ? getProfile(settings.activeProfileId) : null
-      const enabled = listProfiles().filter((p) => p.enabled)
-      const outcome = await materializeConfig(settings, active, enabled)
-      if (!outcome.ok) return failFrom<SidecarStatus>(outcome.errors)
+      const running = sidecar.status().phase === 'running'
+      const prepared = await prepareRuntimeConfig(running)
+      if (!prepared.ok) return failFrom<SidecarStatus>(prepared.errors)
+      if (running) return ok(sidecar.status())
 
       sidecar.resetCrashCount()
-      const status = sidecar.start(outcome.configPath)
+      const startedAt = Date.now()
+      const status = sidecar.start(prepared.configPath)
       if (status.phase === 'crashed') {
         return err<SidecarStatus>('sidecar_unavailable', status.lastError ?? 'sidecar 启动失败')
       }
+      scheduleEnabledHealthRefresh(startedAt)
       return ok(status)
     }),
   )
@@ -274,15 +277,15 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
 
   ipcMain.handle(IPC_CHANNELS.sidecarRestart, () =>
     guard<SidecarStatus>('ipc.sidecar.restart', async () => {
-      const settings = settingsService.get()
-      const active = settings.activeProfileId ? getProfile(settings.activeProfileId) : null
-      const enabled = listProfiles().filter((p) => p.enabled)
       // 重启时旧进程仍持有端口，必须跳过占用探测
-      const outcome = await materializeConfig(settings, active, enabled, { portsHeldBySelf: true })
-      if (!outcome.ok) return failFrom<SidecarStatus>(outcome.errors)
+      const prepared = await prepareRuntimeConfig(true)
+      if (!prepared.ok) return failFrom<SidecarStatus>(prepared.errors)
 
       sidecar.resetCrashCount()
-      return ok(sidecar.restart(outcome.configPath))
+      const restartedAt = Date.now()
+      const status = sidecar.restart(prepared.configPath)
+      scheduleEnabledHealthRefresh(restartedAt)
+      return ok(status)
     }),
   )
 

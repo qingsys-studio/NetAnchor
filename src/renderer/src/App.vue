@@ -36,6 +36,22 @@ function goTo(target: ViewKey): void {
   app.clearActionError()
 }
 
+async function onMatrixLaunch(id: string, force: boolean): Promise<void> {
+  await phase4.launch(id, force)
+  // 启动链路里可能刚写完体检结果，矩阵要重新读一次
+  await phase23.refreshMatrix()
+}
+
+watch(
+  () => state.status?.phase,
+  (phase, previous) => {
+    if (phase !== 'running' || previous === 'running') return
+    // 内核起来后主进程会在后台逐个体检，过几秒再刷，让矩阵跟上
+    window.setTimeout(() => void phase23.refreshMatrix(), 2500)
+    window.setTimeout(() => void phase23.refreshMatrix(), 8000)
+  },
+)
+
 const TITLES: Record<ViewKey, { title: string; desc: string }> = {
   overview: { title: '总览', desc: 'sidecar 运行态、端口可用性与路径隔离校验' },
   profiles: { title: '配置档案', desc: '出站节点定义与激活切换' },
@@ -320,7 +336,6 @@ const header = computed(() => TITLES[view.value])
             :busy="busy"
             :bitbrowser-online="p4.status?.online === true"
             :bitbrowser-offline="p4.apiOffline"
-            :sidecar-running="state.status?.phase === 'running'"
             :unbound="p4.unbound"
             :loading-profiles="p4.loadingProfiles"
             :syncing="p4.syncing"
@@ -337,7 +352,7 @@ const header = computed(() => TITLES[view.value])
             @open-sync="phase4.loadUnbound()"
             @refresh-unbound="phase4.loadUnbound()"
             @sync-proxy="phase4.syncProxy($event)"
-            @launch="(id: string, force: boolean) => phase4.launch(id, force)"
+            @launch="onMatrixLaunch"
             @dismiss-block="phase4.dismissLaunchBlock()"
           />
           <SettingsView

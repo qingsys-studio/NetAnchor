@@ -4,10 +4,12 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { appVersion, ensureRuntimeDirs, getRuntimePaths, redirectUserData } from './paths'
 import { logBus, logger } from './logger'
-import { closeDatabase, getProfile, listProfiles, openDatabase } from './store'
+import { closeDatabase, openDatabase } from './store'
 import { sidecar } from './sidecar'
-import { settingsService } from './settingsService'
-import { materializeConfig } from './configWriter'
+import { ensureFreshControlPort, settingsService } from './settingsService'
+import { profileService } from './profileService'
+import { scheduleEnabledHealthRefresh } from './healthRefresh'
+import { prepareRuntimeConfig } from './slotReconcile'
 import { disposeRuntime, registerIpcHandlers } from './ipc'
 import { registerPhase23Handlers } from './ipcPhase23'
 import { registerPhase4Handlers } from './ipcPhase4'
@@ -308,6 +310,8 @@ async function bootstrap(): Promise<void> {
   logger.info('app', `runtime 根目录: ${getRuntimePaths().root}`)
 
   openDatabase()
+  await ensureFreshControlPort()
+  profileService.ensureBaselineProfile()
 
   registerIpcHandlers(() => mainWindow)
   registerPhase23Handlers()
@@ -341,7 +345,7 @@ async function bootstrap(): Promise<void> {
   if (shotPath) return
 
   const settings = settingsService.get()
-  if (settings.autoStart && settings.activeProfileId) {
+  if (settings.autoStart) {
     logger.info('app', 'autoStart 已开启，尝试自动拉起 sidecar')
     await autoStartSidecar()
   }
@@ -349,15 +353,18 @@ async function bootstrap(): Promise<void> {
 
 /** 自动启动失败不阻塞 UI，只记日志等用户手动介入 */
 async function autoStartSidecar(): Promise<void> {
-  const settings = settingsService.get()
-  const active = settings.activeProfileId ? getProfile(settings.activeProfileId) : null
-  const enabled = listProfiles().filter((p) => p.enabled)
-  const outcome = await materializeConfig(settings, active, enabled)
-  if (!outcome.ok) {
-    logger.error('app', `自动启动失败（配置未通过校验）: ${outcome.errors[0]?.message ?? '未知原因'}`)
+  const prepared = await prepareRuntimeConfig(false)
+  if (!prepared.ok) {
+    logger.error('app', `自动启动失败（配置未通过校验）: ${prepared.errors[0]?.message ?? '未知原因'}`)
     return
   }
-  sidecar.start(outcome.configPath)
+  const startedAt = Date.now()
+  const status = sidecar.start(prepared.configPath)
+  if (status.phase === 'crashed') {
+    logger.error('app', `自动启动失败: ${status.lastError ?? '未知原因'}`)
+    return
+  }
+  scheduleEnabledHealthRefresh(startedAt)
 }
 
 

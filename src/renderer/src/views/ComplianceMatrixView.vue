@@ -38,7 +38,6 @@ const props = defineProps<{
   busy: boolean
   bitbrowserOnline: boolean
   bitbrowserOffline: boolean
-  sidecarRunning: boolean
   unbound: BitBrowserProfile[]
   loadingProfiles: boolean
   syncing: Record<string, boolean>
@@ -237,11 +236,8 @@ function statusMeta(latest: ComplianceCheck | null) {
 }
 
 function launchState(row: SlotMatrixRow): { disabled: boolean; reason: string | null } {
+  // 内核未运行、尚未体检都不禁用。点击后由主进程自动拉起内核、补体检，再按 PASS/WARN/BLOCK 决定是否开窗。
   if (!row.slot.bitbrowserId) return { disabled: true, reason: '未绑定比特浏览器环境' }
-  if (!props.sidecarRunning) return { disabled: true, reason: 'sing-box Sidecar 未运行，无法建立隔离隧道' }
-  const status = row.slot.healthStatus || row.latest?.status || ''
-  if (!status) return { disabled: true, reason: '尚未体检，请先点击「一键体检」' }
-  if (status === 'BLOCK') return { disabled: true, reason: '体检结果为 BLOCK，已禁用启动' }
   return { disabled: false, reason: null }
 }
 

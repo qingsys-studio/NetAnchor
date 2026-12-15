@@ -38,10 +38,12 @@ import {
   readBackup,
   readSnapshotFile,
   restoreSnapshot,
+  scheduleAutoBackup,
 } from './backupService'
+import { healthIsStale, refreshSlotHealth, scheduleEnabledHealthRefresh, waitLocalPort } from './healthRefresh'
 import { bitbrowser, type BitBrowserOptions } from './integrations/bitbrowser'
 import { logger } from './logger'
-import { reconcileAfterSlotChange } from './slotReconcile'
+import { prepareRuntimeConfig, reconcileAfterSlotChange } from './slotReconcile'
 import { settingsService } from './settingsService'
 import { sidecar } from './sidecar'
 import { slotService } from './slotService'
@@ -199,17 +201,13 @@ export function registerPhase4Handlers(): void {
       const items = Array.isArray(rec?.items) ? (rec.items as SlotImportItem[]) : []
       if (items.length === 0) return err('invalid_argument', '未选择任何环境')
 
-      const residentialId = typeof rec?.residentialId === 'string' ? rec.residentialId : ''
-      if (!residentialId || !getResidential(residentialId)) {
-        return err('residential_missing', '请选择一个静态住宅节点。若节点池为空，请先导入住宅节点。')
-      }
-
+      const batchResidential = typeof rec?.residentialId === 'string' ? rec.residentialId : ''
       const transitId = typeof rec?.transitId === 'string' && rec.transitId.length > 0 ? rec.transitId : null
       const useTransit = rec?.useTransit === true
       if (useTransit && (!transitId || !getTransit(transitId))) {
         return err('validation_failed', '开启中转时必须选择有效的中转节点')
       }
-      const targetCountry = (typeof rec?.targetCountry === 'string' ? rec.targetCountry : '').toUpperCase().slice(0, 2)
+      const batchCountry = (typeof rec?.targetCountry === 'string' ? rec.targetCountry : '').toUpperCase().slice(0, 2)
 
       const taken = usedLocalPorts()
       const created: AccountSlotView[] = []
@@ -227,6 +225,19 @@ export function registerPhase4Handlers(): void {
           continue
         }
         const platform: SlotPlatform = isSlotPlatform(item.platform) ? item.platform : 'other'
+        const residentialId =
+          (typeof item.residentialId === 'string' && item.residentialId.length > 0 ? item.residentialId : '') ||
+          batchResidential
+        if (!residentialId || !getResidential(residentialId)) {
+          failed.push({ name: item.name, reason: '请为该环境选择静态住宅节点' })
+          continue
+        }
+        const targetCountry = (
+          (typeof item.targetCountry === 'string' && item.targetCountry.length > 0 ? item.targetCountry : '') ||
+          batchCountry
+        )
+          .toUpperCase()
+          .slice(0, 2)
 
         // 不传 id。upsert 把非空且库中不存在的 id 视为更新失败，
         // 预生成 UUID 会让整批创建都报「要更新的账号槽位不存在」。
@@ -258,6 +269,7 @@ export function registerPhase4Handlers(): void {
       }
 
       logger.info('bitbrowser', `批量同步完成：成功 ${created.length}，失败 ${failed.length}`)
+      if (created.length > 0) scheduleAutoBackup()
       return ok({ created, failed, reconcile })
     }),
   )
@@ -281,15 +293,52 @@ export function registerPhase4Handlers(): void {
       if (typeof rec?.slotId !== 'string') return err<LaunchResult>('invalid_argument', '缺少槽位 id')
 
       const forceWarn = rec.forceWarn === true
+      let slot = getSlot(rec.slotId)
+      if (!slot) return err<LaunchResult>('not_found', '账号槽位不存在')
+
+      // 行内启动自己把内核拉起来，不再要求用户先去总览点启动
+      if (sidecar.status().phase !== 'running') {
+        if (sidecar.status().phase !== 'starting') {
+          const prepared = await prepareRuntimeConfig(false)
+          if (!prepared.ok) {
+            const first = prepared.errors[0]
+            return err<LaunchResult>(first?.code ?? 'validation_failed', first?.message ?? '配置未通过校验', prepared.errors)
+          }
+          sidecar.resetCrashCount()
+          const startedAt = Date.now()
+          const status = sidecar.start(prepared.configPath)
+          if (status.phase === 'crashed' || status.phase === 'unavailable') {
+            return err<LaunchResult>('sidecar_down', status.lastError ?? '内核启动失败')
+          }
+          scheduleEnabledHealthRefresh(startedAt)
+          const running = await sidecar.waitForRunning(startedAt, 12000)
+          if (!running) {
+            return err<LaunchResult>('sidecar_down', sidecar.status().lastError ?? '内核未能进入运行状态')
+          }
+        } else {
+          const running = await sidecar.waitForRunning(Date.now() - 15000, 12000)
+          if (!running) {
+            return err<LaunchResult>('sidecar_down', sidecar.status().lastError ?? '内核未能进入运行状态')
+          }
+        }
+        const portUp = await waitLocalPort(slot.localPort, 8000)
+        if (!portUp) {
+          return err<LaunchResult>('sidecar_down', `槽位端口 ${slot.localPort} 未开始监听`)
+        }
+      }
+
+      if (healthIsStale(slot)) {
+        await refreshSlotHealth(slot.id)
+        slot = getSlot(rec.slotId)
+        if (!slot) return err<LaunchResult>('not_found', '账号槽位不存在')
+      }
+
       const gate = checkLaunchGate(rec.slotId, forceWarn)
       if (gate.blocked) {
         // 硬拦截必须留痕：事后可追溯是哪个槽位因何被拒
         logger.warn('bitbrowser', `启动被拦截（${gate.code}）: ${gate.message}`)
         return err<LaunchResult>(gate.code, gate.message)
       }
-
-      const slot = getSlot(rec.slotId)
-      if (!slot) return err<LaunchResult>('not_found', '账号槽位不存在')
 
       // 放行前同步代理，确保比特环境指向正确的隔离端口
       const synced = await bitbrowser.syncSlotProxy(slot, bbOptions(rec.port))
@@ -341,6 +390,7 @@ export function registerPhase4Handlers(): void {
       if (!rec || typeof rec.fileName !== 'string') return err('invalid_argument', '缺少备份文件名')
       const result = importSnapshot(rec.fileName)
       if (!result.ok || !result.result) return err('import_failed', result.error ?? '导入失败')
+      scheduleAutoBackup()
       return ok(result.result)
     }),
   )
@@ -387,6 +437,7 @@ export function registerPhase4Handlers(): void {
 
       const restored = restoreSnapshot(loaded.snapshot)
       if (!restored.ok) return err<BackupRestoreResult>('import_failed', restored.error)
+      scheduleAutoBackup()
 
       // 有启用槽位才重写配置。空快照写不进 active_config，数据库还原仍然有效。
       const enabled = listSlots().filter((slot) => slot.enabled)

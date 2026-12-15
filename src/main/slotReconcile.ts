@@ -6,11 +6,15 @@
 import type { AccountSlot } from '@shared/domain'
 import type { SlotConfigApplyResult, SlotReconcileReport } from '@shared/ipc'
 import type { FieldError } from '@shared/validate'
+import { materializeConfig } from './configWriter'
+import { scheduleEnabledHealthRefresh } from './healthRefresh'
 import { bitbrowser } from './integrations/bitbrowser'
 import { logger } from './logger'
+import { profileService } from './profileService'
 import { settingsService } from './settingsService'
 import { sidecar } from './sidecar'
 import { materializeSlotConfig } from './slotConfigWriter'
+import { getProfile, listProfiles } from './store'
 import { getResidential } from './storeResidential'
 import { listSlots } from './storeSlot'
 import { getTransit } from './storeTransit'
@@ -30,7 +34,9 @@ export async function applyActiveSlotConfig(): Promise<
 
   if (wasRunning) {
     sidecar.resetCrashCount()
+    const restartedAt = Date.now()
     sidecar.restart(outcome.configPath)
+    scheduleEnabledHealthRefresh(restartedAt)
   }
 
   const twoHopCount = Object.values(outcome.hopsBySlot).filter((hops) => hops === 2).length
@@ -52,6 +58,8 @@ export async function applyActiveSlotConfig(): Promise<
 }
 
 export async function reconcileAfterSlotChange(proxyTargets: AccountSlot[]): Promise<SlotReconcileReport> {
+  // 第一次写入槽位时也要有激活档案，避免之后的档案模式启动被门禁拦住
+  profileService.ensureBaselineProfile()
   const applied = await applyActiveSlotConfig()
   if (!applied.ok) {
     const message = applied.errors[0]?.message ?? '配置重载失败'
@@ -83,4 +91,27 @@ export async function reconcileAfterSlotChange(proxyTargets: AccountSlot[]): Pro
     configError: null,
     proxy,
   }
+}
+
+/**
+ * 有槽位就走槽位隔离配置；没有槽位才退回档案配置。
+ * 两种路径都会先补上默认档案，因此不会再出现「尚未选择激活的配置档案」。
+ */
+export async function prepareRuntimeConfig(
+  portsHeldBySelf: boolean,
+): Promise<{ ok: true; configPath: string } | { ok: false; errors: FieldError[] }> {
+  profileService.ensureBaselineProfile()
+  const settings = settingsService.get()
+  const slots = listSlots()
+  if (slots.length > 0) {
+    const outcome = await materializeSlotConfig(settings, slots, getResidential, getTransit, { portsHeldBySelf })
+    if (!outcome.ok) return { ok: false, errors: outcome.errors }
+    return { ok: true, configPath: outcome.configPath }
+  }
+
+  const active = settings.activeProfileId ? getProfile(settings.activeProfileId) : null
+  const enabled = listProfiles().filter((profile) => profile.enabled)
+  const outcome = await materializeConfig(settings, active, enabled, { portsHeldBySelf })
+  if (!outcome.ok) return { ok: false, errors: outcome.errors }
+  return { ok: true, configPath: outcome.configPath }
 }

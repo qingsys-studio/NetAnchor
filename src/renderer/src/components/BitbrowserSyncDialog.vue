@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { Check, Loader2, RefreshCw, X } from '@lucide/vue'
 import {
   SLOT_PLATFORM_LABELS,
@@ -30,6 +30,8 @@ const emit = defineEmits<{
 const selected = ref<Set<string>>(new Set())
 const platformOf = ref<Record<string, SlotPlatform>>({})
 const handleOf = ref<Record<string, string>>({})
+const rowResidential = ref<Record<string, string>>({})
+const rowCountry = ref<Record<string, string>>({})
 const residentialId = ref('')
 const transitId = ref('')
 const useTransit = ref(true)
@@ -41,31 +43,96 @@ const allSelected = computed(
   () => props.profiles.length > 0 && props.profiles.every((profile) => selected.value.has(profile.id)),
 )
 
+const selectedMissingNode = computed(() => {
+  for (const id of selected.value) {
+    if (!rowResidential.value[id]) return true
+  }
+  return false
+})
+
 const canSubmit = computed(
   () =>
     selected.value.size > 0 &&
-    residentialId.value.length > 0 &&
+    !selectedMissingNode.value &&
     (!useTransit.value || transitId.value.length > 0) &&
-    !props.busy,
+    !props.busy &&
+    !props.offline,
 )
 
 function firstTransit(): TransitNodeView | null {
   return props.transit.find((node) => node.enabled) ?? props.transit[0] ?? null
 }
 
-function applyNodeDefaults(): void {
+function countryPrefix(name: string): string {
+  const match = name.trim().match(/^([A-Za-z]{2})[-_]/)
+  return match?.[1]?.toUpperCase() ?? ''
+}
+
+function portTokenMatches(name: string, port: number): boolean {
+  return new RegExp(`(?:^|[^0-9])${port}(?![0-9])`).test(name)
+}
+
+function nodeCountry(node: ResidentialNodeView): string {
+  return inferCountryCode({ label: node.label, username: node.username })
+}
+
+/** 按窗口名里的端口或国家前缀一对一预选。已经选过的行保持不动。 */
+function smartMatch(): void {
+  const used = new Set(Object.values(rowResidential.value).filter((id) => id.length > 0))
+  const byPortLength = [...props.residential].sort((a, b) => String(b.port).length - String(a.port).length)
+  const nextRes = { ...rowResidential.value }
+  const nextCountry = { ...rowCountry.value }
+  for (const profile of props.profiles) {
+    if (nextRes[profile.id]) continue
+    const byPort = byPortLength.find((node) => !used.has(node.id) && portTokenMatches(profile.name, node.port))
+    if (byPort) {
+      nextRes[profile.id] = byPort.id
+      const code = nodeCountry(byPort) || countryPrefix(profile.name)
+      if (code && !nextCountry[profile.id]) nextCountry[profile.id] = code
+      used.add(byPort.id)
+      continue
+    }
+    const code = countryPrefix(profile.name)
+    if (!code) continue
+    if (!nextCountry[profile.id]) nextCountry[profile.id] = code
+    const byCountry = props.residential.find((node) => !used.has(node.id) && nodeCountry(node) === code)
+    if (byCountry) {
+      nextRes[profile.id] = byCountry.id
+      used.add(byCountry.id)
+    }
+  }
+  rowResidential.value = nextRes
+  rowCountry.value = nextCountry
+}
+
+function applyBatchResidential(): void {
+  if (!residentialId.value) return
   const node = props.residential.find((item) => item.id === residentialId.value)
-  if (node) {
-    targetCountry.value = inferCountryCode({ label: node.label, username: node.username })
+  const code = node ? nodeCountry(node) : ''
+  const nextRes = { ...rowResidential.value }
+  const nextCountry = { ...rowCountry.value }
+  for (const profile of props.profiles) {
+    nextRes[profile.id] = residentialId.value
+    if (code) nextCountry[profile.id] = code
   }
-  const transit = firstTransit()
-  if (transit) {
-    transitId.value = transit.id
-    useTransit.value = true
-  } else {
-    transitId.value = ''
-    useTransit.value = false
-  }
+  if (code) targetCountry.value = code
+  rowResidential.value = nextRes
+  rowCountry.value = nextCountry
+}
+
+function applyBatchCountry(): void {
+  const code = targetCountry.value.trim().toUpperCase().slice(0, 2)
+  targetCountry.value = code
+  const next = { ...rowCountry.value }
+  for (const profile of props.profiles) next[profile.id] = code
+  rowCountry.value = next
+}
+
+function onRowResidential(id: string, value: string): void {
+  rowResidential.value = { ...rowResidential.value, [id]: value }
+  const node = props.residential.find((item) => item.id === value)
+  const code = node ? nodeCountry(node) : ''
+  if (code) rowCountry.value = { ...rowCountry.value, [id]: code }
 }
 
 function toggle(id: string): void {
@@ -97,10 +164,12 @@ function submit(): void {
       name: profile.name,
       platform: platformOf.value[profile.id] ?? 'other',
       accountHandle: handleOf.value[profile.id] ?? '',
+      residentialId: rowResidential.value[profile.id] ?? '',
+      targetCountry: (rowCountry.value[profile.id] ?? '').trim().toUpperCase(),
     }))
   if (items.length === 0) return
   emit('submit', {
-    residentialId: residentialId.value,
+    residentialId: residentialId.value || items[0]?.residentialId || '',
     transitId: transitId.value || null,
     useTransit: useTransit.value,
     targetCountry: targetCountry.value.trim().toUpperCase(),
@@ -108,17 +177,27 @@ function submit(): void {
   })
 }
 
+watch(
+  () => [props.loading, props.profiles, props.residential] as const,
+  () => {
+    if (props.loading) return
+    smartMatch()
+  },
+)
+
 onMounted(() => {
-  const first = props.residential[0]
-  if (first) residentialId.value = first.id
-  applyNodeDefaults()
+  const transit = firstTransit()
+  if (transit) {
+    transitId.value = transit.id
+    useTransit.value = true
+  }
   emit('refresh')
 })
 </script>
 
 <template>
   <div class="fixed inset-0 z-50 flex items-center justify-center bg-black/70 p-6 backdrop-blur-sm">
-    <div class="hud-panel flex max-h-[84vh] w-[820px] flex-col overflow-hidden">
+    <div class="hud-panel flex max-h-[84vh] w-[1120px] max-w-[96vw] flex-col overflow-hidden">
       <header class="flex items-center justify-between border-b border-[#1c2432] px-4 py-3">
         <div>
           <h2 class="text-[13.5px] font-semibold text-slate-100">从比特浏览器同步环境</h2>
@@ -136,9 +215,9 @@ onMounted(() => {
 
       <div class="grid grid-cols-2 gap-2.5 border-b border-[#1c2432] px-4 py-3">
         <label class="block">
-          <span class="text-[11px] text-slate-500">静态住宅节点（必选）</span>
-          <select v-model="residentialId" class="hud-input mt-1" @change="applyNodeDefaults">
-            <option value="">— 请选择 —</option>
+          <span class="text-[11px] text-slate-500">批量指定住宅（覆盖全部行）</span>
+          <select v-model="residentialId" class="hud-input mt-1" @change="applyBatchResidential">
+            <option value="">— 不批量覆盖 —</option>
             <option v-for="node in residential" :key="node.id" :value="node.id">
               {{ node.label }}（{{ node.host }}:{{ node.port }}）
             </option>
@@ -154,8 +233,14 @@ onMounted(() => {
           </select>
         </label>
         <label class="block">
-          <span class="text-[11px] text-slate-500">目标国家</span>
-          <input v-model="targetCountry" class="hud-input hud-mono mt-1 uppercase" maxlength="2" placeholder="JP" />
+          <span class="text-[11px] text-slate-500">批量目标国家（覆盖全部行）</span>
+          <input
+            v-model="targetCountry"
+            class="hud-input hud-mono mt-1 uppercase"
+            maxlength="2"
+            placeholder="JP"
+            @change="applyBatchCountry"
+          />
         </label>
         <label class="flex cursor-pointer items-center gap-2 self-end rounded border border-[#1c2432] bg-[#0a0e15] px-2.5 py-2">
           <input v-model="useTransit" type="checkbox" class="h-3.5 w-3.5 accent-cyan-500" />
@@ -193,6 +278,8 @@ onMounted(() => {
                 />
               </th>
               <th class="hud-label px-2 py-2 font-semibold">环境名称</th>
+              <th class="hud-label px-2 py-2 font-semibold">静态住宅节点</th>
+              <th class="hud-label px-2 py-2 font-semibold">目标国家</th>
               <th class="hud-label px-2 py-2 font-semibold">平台</th>
               <th class="hud-label px-2 py-2 font-semibold">账号标识</th>
               <th class="hud-label px-2 py-2 font-semibold">当前代理</th>
@@ -215,8 +302,28 @@ onMounted(() => {
                 </span>
               </td>
               <td class="px-2 py-2">
-                <div class="truncate text-[12px] text-slate-200">{{ profile.name }}</div>
-                <div class="hud-mono truncate text-[9.5px] text-slate-600">{{ profile.id }}</div>
+                <div class="max-w-[180px] truncate text-[12px] text-slate-200">{{ profile.name }}</div>
+                <div class="hud-mono max-w-[180px] truncate text-[9.5px] text-slate-600">{{ profile.id }}</div>
+              </td>
+              <td class="px-2 py-2" @click.stop>
+                <select
+                  class="hud-input h-6 max-w-[220px] py-0 text-[10.5px]"
+                  :value="rowResidential[profile.id] ?? ''"
+                  @change="onRowResidential(profile.id, ($event.target as HTMLSelectElement).value)"
+                >
+                  <option value="">— 请选择 —</option>
+                  <option v-for="node in residential" :key="node.id" :value="node.id">
+                    {{ node.label }}（{{ node.port }}）
+                  </option>
+                </select>
+              </td>
+              <td class="px-2 py-2" @click.stop>
+                <input
+                  v-model="rowCountry[profile.id]"
+                  class="hud-input hud-mono h-6 w-14 py-0 text-[10.5px] uppercase"
+                  maxlength="2"
+                  placeholder="JP"
+                />
               </td>
               <td class="px-2 py-2" @click.stop>
                 <select
@@ -246,7 +353,10 @@ onMounted(() => {
       </div>
 
       <footer class="flex items-center justify-between border-t border-[#1c2432] px-4 py-2.5">
-        <span class="hud-mono text-[11px] text-slate-500">已选 {{ selected.size }} / {{ profiles.length }}</span>
+        <span class="hud-mono text-[11px] text-slate-500">
+          已选 {{ selected.size }} / {{ profiles.length }}
+          <template v-if="selectedMissingNode"> · 有环境还没选住宅节点</template>
+        </span>
         <div class="flex items-center gap-2">
           <button class="hud-btn" type="button" @click="emit('close')">取消</button>
           <button class="hud-btn hud-btn-primary" type="button" :disabled="!canSubmit" @click="submit">

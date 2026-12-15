@@ -1,6 +1,6 @@
 {
   "name": "net-anchor",
-  "version": "0.1.2",
+  "version": "0.1.3",
   "private": true,
   "description": "NetAnchor - 本地网络锚点控制台（Electron + sing-box sidecar）",
   "main": "./out/main/index.js",

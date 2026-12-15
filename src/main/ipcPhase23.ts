@@ -31,6 +31,7 @@ import { logger } from './logger'
 import { residentialService } from './residentialService'
 import { transitService } from './transitService'
 import { slotService } from './slotService'
+import { scheduleAutoBackup } from './backupService'
 import { applyActiveSlotConfig, reconcileAfterSlotChange } from './slotReconcile'
 import { getResidential } from './storeResidential'
 import { getTransit } from './storeTransit'
@@ -119,6 +120,7 @@ export function registerPhase23Handlers(): void {
       if (!result.ok) return failFrom<ResidentialNodeView>(result.errors)
       const view = residentialService.list().find((n) => n.id === result.value.id)
       if (!view) return err<ResidentialNodeView>('not_found', '保存后未能读取节点')
+      scheduleAutoBackup()
       return ok(view)
     }),
   )
@@ -129,7 +131,9 @@ export function registerPhase23Handlers(): void {
       if (slotService.isResidentialReferenced(id)) {
         return err<{ deleted: boolean }>('in_use', '该住宅节点仍被账号槽位引用，请先解除绑定')
       }
-      return ok({ deleted: residentialService.remove(id) })
+      const deleted = residentialService.remove(id)
+      if (deleted) scheduleAutoBackup()
+      return ok({ deleted })
     }),
   )
 
@@ -160,6 +164,7 @@ export function registerPhase23Handlers(): void {
         sourceHint: input.sourceHint,
         labelPrefix: input.labelPrefix,
       })
+      if (summary.inserted > 0) scheduleAutoBackup()
       return ok({
         totalLines: summary.parsed.totalLines,
         inserted: summary.inserted,
@@ -183,6 +188,7 @@ export function registerPhase23Handlers(): void {
       if (!result.ok) return failFrom<TransitNodeView>(result.errors)
       const view = transitService.list().find((n) => n.id === result.value.id)
       if (!view) return err<TransitNodeView>('not_found', '保存后未能读取节点')
+      scheduleAutoBackup()
       return ok(view)
     }),
   )
@@ -192,6 +198,7 @@ export function registerPhase23Handlers(): void {
       if (typeof id !== 'string' || id.length === 0) return err<{ deleted: boolean }>('invalid_argument', '缺少节点 id')
       const result = transitService.remove(id)
       if (!result.ok) return failFrom<{ deleted: boolean }>(result.errors)
+      scheduleAutoBackup()
       return ok(result.value)
     }),
   )
@@ -221,6 +228,7 @@ export function registerPhase23Handlers(): void {
       if (!result.ok) return failFrom<SlotWriteResult>(result.errors)
       // 先入库再重载：校验失败不会留下半份配置，重载失败也不回滚已保存的槽位
       const reconcile = await reconcileAfterSlotChange([result.value])
+      scheduleAutoBackup()
       return ok({ slot: slotService.view(result.value), reconcile })
     }),
   )
@@ -231,6 +239,7 @@ export function registerPhase23Handlers(): void {
       const result = await slotService.remove(id)
       if (!result.ok) return failFrom<SlotDeleteResult>(result.errors)
       const reconcile = await reconcileAfterSlotChange([])
+      scheduleAutoBackup()
       return ok({ deleted: true, reconcile })
     }),
   )
@@ -258,6 +267,7 @@ export function registerPhase23Handlers(): void {
       }
       const toggled = slotService.setTransit(rec.id, rec.useTransit)
       if (!toggled.ok) return failFrom<SlotConfigApplyResult>(toggled.errors)
+      scheduleAutoBackup()
       // 切换成功后立即应用配置，用户无需再点一次「应用」
       return applySlotConfig()
     }),

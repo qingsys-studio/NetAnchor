@@ -195,7 +195,8 @@ export interface AppSettings {
 export const DEFAULT_SETTINGS: AppSettings = {
   listenAddress: '127.0.0.1',
   listenPort: 2080,
-  controlPort: 9090,
+  // 9090 常被其它客户端占用；新库默认改到 19090，占用时再探测 19091-19099
+  controlPort: 19090,
   allowLan: false,
   logLevel: 'info',
   autoStart: false,

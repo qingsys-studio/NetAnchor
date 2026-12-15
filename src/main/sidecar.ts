@@ -258,6 +258,26 @@ class SidecarManager extends EventEmitter {
     this.logStream = null
     this.phase = 'stopped'
   }
+
+  /**
+   * 等到本次启动/重启真正进入 running。
+   * startedAt 必须不早于 notBefore，避免重启过程中把旧进程当成新进程。
+   */
+  waitForRunning(notBefore: number, timeoutMs: number): Promise<boolean> {
+    const deadline = Date.now() + timeoutMs
+    return new Promise((resolve) => {
+      const timer = setInterval(() => {
+        const startedAt = this.startedAt ?? 0
+        const fresh = this.phase === 'running' && startedAt >= notBefore
+        const dead = this.phase === 'crashed' || this.phase === 'unavailable'
+        if (fresh || dead || Date.now() >= deadline) {
+          clearInterval(timer)
+          resolve(fresh)
+        }
+      }, 120)
+      if (typeof timer.unref === 'function') timer.unref()
+    })
+  }
 }
 
 export const sidecar = new SidecarManager()

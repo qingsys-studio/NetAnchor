@@ -177,14 +177,15 @@ export const bitbrowser = {
       return { synced: false, appliedHost: null, appliedPort: null, detail: '该槽位未绑定比特浏览器环境' }
     }
 
-    const payload = {
-      id: slot.bitbrowserId,
-      proxyType: 'socks5',
-      host: '127.0.0.1',
-      port: String(slot.localPort),
-      proxyUserName: '',
-      proxyPassword: '',
-    }
+  // 本地 API 要求 ids 数组；只传单个 id 会返回「请传入 ids」
+  const payload = {
+    ids: [slot.bitbrowserId],
+    proxyType: 'socks5',
+    host: '127.0.0.1',
+    port: String(slot.localPort),
+    proxyUserName: '',
+    proxyPassword: '',
+  }
 
     const result = await callApi<unknown>('/browser/proxy/update', payload, options)
     if (!result.ok) {

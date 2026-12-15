@@ -439,6 +439,11 @@ export function readSettings(): AppSettings {
   }
 }
 
+export function hasSettingKey(key: string): boolean {
+  const row = openDatabase().prepare('SELECT 1 AS ok FROM settings WHERE key = ?').get(key)
+  return row !== undefined
+}
+
 export function writeSettings(settings: AppSettings): void {
   const conn = openDatabase()
   const entries: [string, string][] = [

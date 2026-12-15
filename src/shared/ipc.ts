@@ -206,6 +206,8 @@ export interface SlotImportItem {
   name: string
   platform: string
   accountHandle?: string
+  /** 该行单独指定的住宅节点；缺省时回退到批次 residentialId */
+  residentialId?: string
   transitId?: string | null
   useTransit?: boolean
   targetCountry?: string

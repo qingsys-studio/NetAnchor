@@ -1,4 +1,6 @@
 import type { Profile, ProfileView } from '@shared/domain'
+import { logger } from './logger'
+import { settingsService } from './settingsService'
 import type { ProfileDraft } from '@shared/ipc'
 import {
   OUTBOUND_TYPES,
@@ -207,6 +209,42 @@ export const profileService = {
 
   view(profile: Profile): ProfileView {
     return toProfileView(profile)
+  },
+
+  /**
+   * 没有任何有效激活档案时，静默建一条直连档案并激活。
+   * 这样总览启动和槽位启动都不会再卡在「尚未选择激活的配置档案」。
+   */
+  ensureBaselineProfile(): void {
+    const BASELINE_NAME = '默认隔离基准'
+    const settings = settingsService.get()
+    if (settings.activeProfileId && getProfile(settings.activeProfileId)) return
+
+    const named = getProfileByName(BASELINE_NAME)
+    if (named) {
+      settingsService.update({ activeProfileId: named.id })
+      return
+    }
+
+    const now = Date.now()
+    const profile: Profile = {
+      id: newProfileId(),
+      name: BASELINE_NAME,
+      remark: '系统自动创建，供槽位隔离启动使用',
+      enabled: true,
+      type: 'direct',
+      createdAt: now,
+      updatedAt: now,
+    }
+    try {
+      saveProfile(profile)
+    } catch (err) {
+      const message = err instanceof Error ? err.message : String(err)
+      logger.error('profile', `默认隔离基准档案创建失败: ${message}`)
+      return
+    }
+    settingsService.update({ activeProfileId: profile.id })
+    logger.info('profile', '已创建并激活默认隔离基准档案')
   },
 
   typeLabel(type: OutboundType): string {
