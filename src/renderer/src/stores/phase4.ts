@@ -124,10 +124,15 @@ export function usePhase4() {
         notify('error', data.failed[0]?.reason ?? error?.message ?? '没有槽位被创建')
         return false
       }
-      const summary = `已创建 ${data.created.length} 个槽位${failCount > 0 ? `，${failCount} 个失败` : ''}`
+      const firstFail = data.failed[0]?.reason
+      const summary =
+        failCount > 0
+          ? `已创建 ${data.created.length} 个槽位，${failCount} 个失败：${firstFail ?? '未知原因'}`
+          : `已创建 ${data.created.length} 个槽位`
       if (data.reconcile) {
         const toast = reconcileMessage(summary, data.reconcile)
-        notify(toast.kind, toast.message)
+        // 部分失败不能显示成纯成功，否则失败原因只剩一个数字
+        notify(failCount > 0 && toast.kind === 'ok' ? 'warn' : toast.kind, toast.message)
       } else {
         notify(failCount > 0 ? 'warn' : 'ok', summary)
       }

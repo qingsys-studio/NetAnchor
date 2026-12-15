@@ -39,7 +39,7 @@ import { reconcileAfterSlotChange } from './slotReconcile'
 import { settingsService } from './settingsService'
 import { sidecar } from './sidecar'
 import { slotService } from './slotService'
-import { boundBitbrowserIds, getSlot, listSlots, newSlotId, usedLocalPorts } from './storeSlot'
+import { boundBitbrowserIds, getSlot, listSlots, usedLocalPorts } from './storeSlot'
 import { getTransit, listTransit } from './storeTransit'
 import { getResidential, listResidential } from './storeResidential'
 import { latestCheckForSlot } from './storeCompliance'
@@ -222,8 +222,9 @@ export function registerPhase4Handlers(): void {
         }
         const platform: SlotPlatform = isSlotPlatform(item.platform) ? item.platform : 'other'
 
+        // 不传 id。upsert 把非空且库中不存在的 id 视为更新失败，
+        // 预生成 UUID 会让整批创建都报「要更新的账号槽位不存在」。
         const result = slotService.upsert({
-          id: newSlotId(),
           name: (item.name || item.bitbrowserId).slice(0, 60),
           residentialId,
           transitId,

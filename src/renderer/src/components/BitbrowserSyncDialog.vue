@@ -17,6 +17,7 @@ const props = defineProps<{
   residential: ResidentialNodeView[]
   transit: TransitNodeView[]
   loading: boolean
+  offline: boolean
   busy: boolean
 }>()
 
@@ -171,9 +172,13 @@ onMounted(() => {
           <span class="text-[12px]">正在读取环境列表…</span>
         </div>
 
+        <p v-else-if="offline" class="px-6 py-16 text-center text-[12px] leading-relaxed text-amber-300">
+          比特浏览器未启动或本地 API 未连接
+        </p>
+
         <div v-else-if="profiles.length === 0" class="flex flex-col items-center justify-center gap-2 py-16">
           <p class="text-[12px] text-slate-500">没有可同步的环境</p>
-          <p class="text-[11px] text-slate-600">请确认比特浏览器已启动，且环境未被其它槽位绑定</p>
+          <p class="text-[11px] text-slate-600">环境可能已全部绑定到其它槽位</p>
         </div>
 
         <table v-else class="w-full">

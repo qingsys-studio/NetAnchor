@@ -246,10 +246,9 @@ function launchState(row: SlotMatrixRow): { disabled: boolean; reason: string | 
 }
 
 function onLaunch(row: SlotMatrixRow): void {
-  const state = launchState(row)
-  if (state.disabled) return
-  const status = row.slot.healthStatus || row.latest?.status || ''
-  emit('launch', row.slot.id, status === 'WARN')
+  if (launchState(row).disabled) return
+  // 第一次不带 forceWarn。WARN 由主进程返回 health_warn，再由「仍然启动」二次确认。
+  emit('launch', row.slot.id, false)
 }
 
 function toggleSync(): void {
@@ -561,6 +560,7 @@ const stats = computed(() => {
       :residential="residential"
       :transit="transit"
       :loading="loadingProfiles"
+      :offline="bitbrowserOffline"
       :busy="busy"
       @close="toggleSync"
       @refresh="emit('refreshUnbound')"
