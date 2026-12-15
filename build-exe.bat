@@ -44,6 +44,17 @@ if not defined APP_VERSION (
 echo.
 echo 打包版本: v%APP_VERSION%
 
+rem makensis 直接覆盖已有安装包。文件被资源管理器预览、杀毒或上次安装程序占用时，
+rem 编译器会非零退出，控制台只剩一长段 spawn 堆栈，真正原因在堆栈上面。
+set "OUT_EXE=%DIST_DIR%\NetAnchor-Setup-%APP_VERSION%.exe"
+if exist "%OUT_EXE%" (
+  del /f /q "%OUT_EXE%" >nul 2>&1
+  if exist "%OUT_EXE%" (
+    set "FAIL_MSG=[错误] 无法覆盖 %OUT_EXE%。请先关闭正在打开的安装包、资源管理器预览窗口，或等杀毒扫描结束后再试。"
+    goto :fail
+  )
+)
+
 echo.
 echo 正在执行 npm run build ...
 call npm run build
@@ -56,11 +67,12 @@ echo.
 echo 正在执行 electron-builder ...
 call npx electron-builder --win --x64
 if errorlevel 1 (
+  echo.
+  echo 请向上翻看以 ⨯ 开头的几行，那是 NSIS 编译器的原始错误，不是下面的 spawn 堆栈。
   set "FAIL_MSG=[错误] electron-builder 打包失败，已中止。"
   goto :fail
 )
 
-set "OUT_EXE=%DIST_DIR%\NetAnchor-Setup-%APP_VERSION%.exe"
 if not exist "%OUT_EXE%" (
   set "FAIL_MSG=[错误] 未生成 %OUT_EXE%。"
   goto :fail
