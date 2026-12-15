@@ -241,6 +241,26 @@ export function usePhase4() {
     return false
   }
 
+  /** 系统文件框选择快照并覆盖还原。取消文件框或覆盖确认时返回 false，不弹错误。 */
+  async function restoreBackup(): Promise<boolean> {
+    const { data, error } = await unwrap(api().backup.restore())
+    if (data?.cancelled) return false
+    if (data) {
+      const settingsNote = data.settingsRestored ? '，设置已恢复' : '，快照不含设置，已保留当前设置'
+      const summary = `已还原 ${data.fileName}：住宅 ${data.residential}、中转 ${data.transit}、槽位 ${data.slots}${settingsNote}`
+      if (data.reconcile) {
+        const toast = reconcileMessage(summary, data.reconcile)
+        notify(toast.kind, toast.message)
+      } else {
+        notify('ok', `${summary}。没有启用的槽位，未重写内核配置`)
+      }
+      await refreshBackups()
+      return true
+    }
+    if (error) notify('error', error.message)
+    return false
+  }
+
   async function deleteBackup(fileName: string): Promise<void> {
     const { data, error } = await unwrap(api().backup.remove(fileName))
     if (data?.deleted) {
@@ -263,6 +283,7 @@ export function usePhase4() {
     refreshBackups,
     exportBackup,
     importBackup,
+    restoreBackup,
     deleteBackup,
     notify,
   }

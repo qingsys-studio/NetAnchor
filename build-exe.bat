@@ -86,6 +86,19 @@ if not exist "%DIST_DIR%\win-unpacked\resources\icon.ico" (
   goto :fail
 )
 
+rem 安装目录已存在时，用复制覆盖程序文件，跳过用户数据。
+rem 必须在删除 win-unpacked 之前做，否则没有可复制的源目录。
+if exist "D:\soft\NetAnchor\app\NetAnchor.exe" (
+  echo.
+  echo 正在更新 D:\soft\NetAnchor\app
+  echo 保留 app\runtime\db、app\runtime\backups、app\runtime\logs
+  call "%~dp0deploy-app.bat" --nopause
+  if errorlevel 1 (
+    set "FAIL_MSG=[错误] 覆盖 D:\soft\NetAnchor\app 失败，已保留 dist\win-unpacked 供重试。"
+    goto :fail
+  )
+)
+
 rem 交付物只留安装包。win-unpacked 是打包中间目录，旧的免安装 exe 不能再留下。
 rmdir /s /q "%DIST_DIR%\win-unpacked" >nul 2>&1
 del /q "%DIST_DIR%\*.yml" "%DIST_DIR%\*.yaml" "%DIST_DIR%\*.zip" "%DIST_DIR%\*.blockmap" >nul 2>&1

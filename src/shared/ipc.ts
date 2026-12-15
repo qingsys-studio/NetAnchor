@@ -232,6 +232,17 @@ export interface BackupImportPayload {
   fileName: string
 }
 
+/** 文件框还原的结果。cancelled 为 true 时没有写入。 */
+export interface BackupRestoreResult {
+  cancelled: boolean
+  fileName: string
+  residential: number
+  transit: number
+  slots: number
+  settingsRestored: boolean
+  reconcile: SlotReconcileReport | null
+}
+
 export interface OpsMetrics {
   activePorts: number
   passSlots: number
@@ -312,6 +323,7 @@ export const IPC_CHANNELS = {
   backupImport: 'netanchor:backup:import',
   backupDelete: 'netanchor:backup:delete',
   backupPreview: 'netanchor:backup:preview',
+  backupRestore: 'netanchor:backup:restore',
 
   // ---- Phase 4：运营总览指标 ----
   opsMetrics: 'netanchor:ops:metrics',
@@ -408,6 +420,8 @@ export interface NetAnchorApi {
     list(): Promise<IpcResult<BackupFileInfo[]>>
     export(): Promise<IpcResult<BackupFileInfo>>
     import(fileName: string): Promise<IpcResult<BackupImportResult>>
+    /** 系统文件框选择 JSON，确认后用快照覆盖设置、住宅、中转和槽位 */
+    restore(): Promise<IpcResult<BackupRestoreResult>>
     remove(fileName: string): Promise<IpcResult<{ deleted: boolean }>>
     preview(fileName: string): Promise<IpcResult<{ residential: number; transit: number; slots: number; createdAt: number }>>
   }

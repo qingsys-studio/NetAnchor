@@ -338,7 +338,8 @@ export interface ProxySyncResult {
  * Phase 4：配置备份快照
  * ============================================================ */
 
-export const BACKUP_SCHEMA_VERSION = 1
+/** 2 起快照包含 settings。1 仍可还原节点与槽位，设置沿用当前值。 */
+export const BACKUP_SCHEMA_VERSION = 2
 
 export interface BackupSnapshot {
   schemaVersion: number
@@ -347,6 +348,8 @@ export interface BackupSnapshot {
   residential: ResidentialNode[]
   transit: TransitNode[]
   slots: AccountSlot[]
+  /** schema 2 起写入，便于把监听端口和比特端口一起迁走 */
+  settings?: AppSettings
 }
 
 export interface BackupFileInfo {

@@ -17,6 +17,7 @@ const emit = defineEmits<{
   save: [patch: Partial<AppSettings>]
   openRuntime: []
   exportBackup: []
+  restoreBackup: []
   importBackup: [fileName: string]
   deleteBackup: [fileName: string]
 }>()
@@ -217,9 +218,14 @@ function submit(): void {
       <!-- Phase 4：配置备份 -->
       <HudPanel title="配置备份" :subtitle="`${backups.length} 个快照 · 存于 runtime/backups`" dense>
         <template #actions>
-          <button class="hud-btn h-6 px-2 text-[11px]" :disabled="saving" @click="emit('exportBackup')">
-            <Download :size="11" /> 一键导出
-          </button>
+          <div class="flex items-center gap-1.5">
+            <button class="hud-btn h-6 px-2 text-[11px]" :disabled="saving" @click="emit('restoreBackup')">
+              <Upload :size="11" /> 导入备份
+            </button>
+            <button class="hud-btn h-6 px-2 text-[11px]" :disabled="saving" @click="emit('exportBackup')">
+              <Download :size="11" /> 一键导出
+            </button>
+          </div>
         </template>
 
         <div class="max-h-[220px] overflow-auto">
@@ -258,7 +264,7 @@ function submit(): void {
         </div>
         <template #footer>
           <p class="text-[10px] leading-snug text-slate-600">
-            快照包含住宅节点、中转节点与槽位映射（含凭据），请妥善保管。
+            一键导出包含设置、住宅节点、中转节点与槽位（含凭据）。导入备份会覆盖这些数据；列表里的「导入」只补充、不删除已有项。
           </p>
         </template>
       </HudPanel>

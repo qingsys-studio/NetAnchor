@@ -148,6 +148,13 @@ async function importBackupFile(fileName: string): Promise<void> {
   }
 }
 
+/** 文件框还原会改设置、节点和槽位，三个 store 都要重读 */
+async function restoreBackupFile(): Promise<void> {
+  const done = await phase4.restoreBackup()
+  if (!done) return
+  await Promise.all([phase23.refreshAll(), phase4.refreshMetrics(), app.refreshHealth()])
+}
+
 async function openRuntime(): Promise<void> {
   const result = await window.netanchor.shell.openRuntimeDir()
   if (!result.ok) app.notify('error', result.error.message)
@@ -343,6 +350,7 @@ const header = computed(() => TITLES[view.value])
             @open-runtime="openRuntime"
             @export-backup="phase4.exportBackup()"
             @import-backup="importBackupFile"
+            @restore-backup="restoreBackupFile"
             @delete-backup="phase4.deleteBackup($event)"
           />
           <LogsView

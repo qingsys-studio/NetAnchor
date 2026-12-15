@@ -4,10 +4,12 @@
  * 风控硬互锁是本期最关键的约束，全部在主进程强制实施：
  * 前端禁用按钮只是体验优化，真正的拦截必须发生在这里。
  */
-import { ipcMain } from 'electron'
+import { BrowserWindow, dialog, ipcMain } from 'electron'
+import { basename } from 'node:path'
 import type {
   IpcResult,
   BackupImportPayload,
+  BackupRestoreResult,
   BitbrowserImportResult,
   OpsMetrics,
   SlotImportItem,
@@ -27,11 +29,15 @@ import type {
 import { SLOT_PLATFORMS, type SlotPlatform } from '@shared/domain'
 import type { FieldError } from '@shared/validate'
 import {
+  backupDir,
+  countRestorableRows,
   deleteBackup,
   exportSnapshot,
   importSnapshot,
   listBackups,
   readBackup,
+  readSnapshotFile,
+  restoreSnapshot,
 } from './backupService'
 import { bitbrowser, type BitBrowserOptions } from './integrations/bitbrowser'
 import { logger } from './logger'
@@ -339,6 +345,65 @@ export function registerPhase4Handlers(): void {
     }),
   )
 
+  ipcMain.handle(IPC_CHANNELS.backupRestore, () =>
+    guard<BackupRestoreResult>('ipc.backup.restore', async () => {
+      const win = BrowserWindow.getFocusedWindow() ?? undefined
+      const dialogOptions = {
+        title: '选择 NetAnchor 备份',
+        defaultPath: backupDir(),
+        filters: [{ name: 'JSON 备份', extensions: ['json'] }],
+        properties: ['openFile'] as Array<'openFile'>,
+      }
+      const picked = win ? dialog.showOpenDialogSync(win, dialogOptions) : dialog.showOpenDialogSync(dialogOptions)
+      const fullPath = picked?.[0]
+      const empty: BackupRestoreResult = {
+        cancelled: true,
+        fileName: '',
+        residential: 0,
+        transit: 0,
+        slots: 0,
+        settingsRestored: false,
+        reconcile: null,
+      }
+      if (!fullPath) return ok(empty)
+
+      const loaded = readSnapshotFile(fullPath)
+      if (!loaded.ok) return err<BackupRestoreResult>('import_failed', loaded.error)
+
+      const existing = countRestorableRows()
+      if (existing.residential + existing.transit + existing.slots > 0 || existing.settingsChanged) {
+        const confirmOptions = {
+          type: 'warning' as const,
+          buttons: ['覆盖还原', '取消'],
+          defaultId: 1,
+          cancelId: 1,
+          title: '覆盖现有配置',
+          message: '还原会覆盖当前数据库里的设置、住宅节点、中转节点和账号槽位。',
+          detail: `当前有住宅 ${existing.residential}、中转 ${existing.transit}、槽位 ${existing.slots}。档案不会删除。`,
+        }
+        const choice = win ? dialog.showMessageBoxSync(win, confirmOptions) : dialog.showMessageBoxSync(confirmOptions)
+        if (choice !== 0) return ok(empty)
+      }
+
+      const restored = restoreSnapshot(loaded.snapshot)
+      if (!restored.ok) return err<BackupRestoreResult>('import_failed', restored.error)
+
+      // 有启用槽位才重写配置。空快照写不进 active_config，数据库还原仍然有效。
+      const enabled = listSlots().filter((slot) => slot.enabled)
+      const reconcile = enabled.length > 0 ? await reconcileAfterSlotChange([]) : null
+      logger.info('backup', `已从文件还原 ${basename(fullPath)}`)
+      return ok({
+        cancelled: false,
+        fileName: basename(fullPath),
+        residential: restored.residential,
+        transit: restored.transit,
+        slots: restored.slots,
+        settingsRestored: restored.settingsRestored,
+        reconcile,
+      })
+    }),
+  )
+
   ipcMain.handle(IPC_CHANNELS.backupDelete, (_e, raw: unknown) =>
     guard<{ deleted: boolean }>('ipc.backup.delete', () => {
       const rec = asRecord(raw)
@@ -403,6 +468,7 @@ export function unregisterPhase4Handlers(): void {
     IPC_CHANNELS.backupList,
     IPC_CHANNELS.backupExport,
     IPC_CHANNELS.backupImport,
+    IPC_CHANNELS.backupRestore,
     IPC_CHANNELS.backupDelete,
     IPC_CHANNELS.backupPreview,
     IPC_CHANNELS.opsMetrics,

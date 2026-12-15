@@ -7,15 +7,30 @@
 import { existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync, rmSync } from 'node:fs'
 import { join } from 'node:path'
 import type {
+  AccountSlot,
+  AppSettings,
   BackupFileInfo,
   BackupImportResult,
   BackupSnapshot,
   ResidentialNode,
+  ResidentialSource,
+  SlotPlatform,
+  TransitNode,
+  TransitProtocol,
 } from '@shared/domain'
-import { BACKUP_SCHEMA_VERSION, SLOT_PLATFORMS } from '@shared/domain'
+import {
+  BACKUP_SCHEMA_VERSION,
+  DEFAULT_SETTINGS,
+  LOG_LEVELS,
+  RESIDENTIAL_SOURCES,
+  SLOT_PLATFORMS,
+  TRANSIT_PROTOCOLS,
+} from '@shared/domain'
+import { validateListenAddress } from '@shared/validate'
 import { logger } from './logger'
 import { appVersion, getRuntimePaths } from './paths'
-import { insertResidentialBatch, listResidential } from './storeResidential'
+import { getProfile, openDatabase, readSettings, writeSettings } from './store'
+import { insertResidentialBatch, listResidential, saveResidential } from './storeResidential'
 import { listTransit, saveTransit } from './storeTransit'
 import { findSlotByBitbrowserId, findSlotByLocalPort, listSlots, saveSlot } from './storeSlot'
 
@@ -31,12 +46,13 @@ function timestampName(): string {
   return `netanchor-backup-${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}-${pad(d.getHours())}${pad(d.getMinutes())}${pad(d.getSeconds())}.json`
 }
 
-/** 组装当前状态快照 */
+/** 组装当前状态快照。含设置，迁到另一台机器后监听端口和比特端口也能一起回来。 */
 export function buildSnapshot(): BackupSnapshot {
   return {
     schemaVersion: BACKUP_SCHEMA_VERSION,
     createdAt: Date.now(),
     appVersion: appVersion(),
+    settings: readSettings(),
     residential: listResidential(),
     transit: listTransit(),
     slots: listSlots(),
@@ -53,7 +69,7 @@ export function exportSnapshot(): BackupFileInfo {
   const stat = statSync(fullPath)
   logger.info(
     'backup',
-    `已导出快照 ${fileName}（住宅 ${snapshot.residential.length} / 中转 ${snapshot.transit.length} / 槽位 ${snapshot.slots.length}）`,
+    `已导出快照 ${fileName}（设置 1 / 住宅 ${snapshot.residential.length} / 中转 ${snapshot.transit.length} / 槽位 ${snapshot.slots.length}）`,
   )
   return { fileName, fullPath, sizeBytes: stat.size, createdAt: snapshot.createdAt }
 }
@@ -205,6 +221,283 @@ export function readBackup(fileName: string): { ok: boolean; snapshot: BackupSna
     return { ok: true, snapshot: validated.snapshot, error: null }
   } catch (error) {
     return { ok: false, snapshot: null, error: error instanceof Error ? error.message : String(error) }
+  }
+}
+
+const MAX_BACKUP_BYTES = 32 * 1024 * 1024
+
+export function countRestorableRows(): { residential: number; transit: number; slots: number; settingsChanged: boolean } {
+  const current = readSettings()
+  const settingsChanged = (Object.keys(DEFAULT_SETTINGS) as (keyof AppSettings)[]).some(
+    (key) => current[key] !== DEFAULT_SETTINGS[key],
+  )
+  return {
+    residential: listResidential().length,
+    transit: listTransit().length,
+    slots: listSlots().length,
+    settingsChanged,
+  }
+}
+
+function asRecord(value: unknown): Record<string, unknown> | null {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : null
+}
+
+function asBool(value: unknown, fallback: boolean): boolean {
+  if (typeof value === 'boolean') return value
+  if (value === 1 || value === 'true') return true
+  if (value === 0 || value === 'false') return false
+  return fallback
+}
+
+function asPort(value: unknown): number | null {
+  const port = typeof value === 'number' ? value : typeof value === 'string' ? Number(value) : Number.NaN
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null
+  return port
+}
+
+/** 读用户选定的 JSON。路径来自系统文件框，不要求落在 runtime 内，方便从别的机器拷来。 */
+export function readSnapshotFile(fullPath: string): { ok: true; snapshot: BackupSnapshot } | { ok: false; error: string } {
+  if (!fullPath.toLowerCase().endsWith('.json')) return { ok: false, error: '请选择 .json 备份文件' }
+  if (!existsSync(fullPath)) return { ok: false, error: '备份文件不存在' }
+  let size = 0
+  try {
+    size = statSync(fullPath).size
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  if (size > MAX_BACKUP_BYTES) return { ok: false, error: '备份文件超过 32MB，已拒绝读取' }
+  try {
+    const validated = validateSnapshot(JSON.parse(readFileSync(fullPath, 'utf8')))
+    if (!validated.ok) return { ok: false, error: validated.reason }
+    return { ok: true, snapshot: validated.snapshot }
+  } catch (error) {
+    return { ok: false, error: `JSON 解析失败: ${error instanceof Error ? error.message : String(error)}` }
+  }
+}
+
+function parseSettings(raw: unknown): { ok: true; settings: AppSettings } | { ok: false; error: string } {
+  const rec = asRecord(raw)
+  if (!rec) return { ok: false, error: 'settings 必须是对象' }
+  const listenAddress = typeof rec.listenAddress === 'string' ? rec.listenAddress.trim() : DEFAULT_SETTINGS.listenAddress
+  const addressError = validateListenAddress(listenAddress)
+  if (addressError) return { ok: false, error: addressError }
+  const listenPort = asPort(rec.listenPort)
+  const controlPort = asPort(rec.controlPort)
+  const bitbrowserPort = asPort(rec.bitbrowserPort)
+  if (listenPort === null || controlPort === null || bitbrowserPort === null) {
+    return { ok: false, error: '设置中的端口必须是 1-65535 的整数' }
+  }
+  if (listenPort === controlPort) return { ok: false, error: '快照里的代理端口和控制端口相同' }
+  if (bitbrowserPort === listenPort || bitbrowserPort === controlPort) {
+    return { ok: false, error: '快照里的 BitBrowser 端口与代理/控制端口冲突' }
+  }
+  const allowLan = asBool(rec.allowLan, false)
+  if (listenAddress === '0.0.0.0' && !allowLan) {
+    return { ok: false, error: '快照监听 0.0.0.0 但未允许局域网接入' }
+  }
+  const level = typeof rec.logLevel === 'string' ? rec.logLevel : DEFAULT_SETTINGS.logLevel
+  if (!(LOG_LEVELS as readonly string[]).includes(level)) return { ok: false, error: `不支持的日志级别: ${level}` }
+  let activeProfileId = typeof rec.activeProfileId === 'string' && rec.activeProfileId.length > 0 ? rec.activeProfileId : null
+  // 档案不在这份快照里。指向本机没有的档案会让下次启动去激活一个空 id。
+  if (activeProfileId && !getProfile(activeProfileId)) activeProfileId = null
+  return {
+    ok: true,
+    settings: {
+      listenAddress,
+      listenPort,
+      controlPort,
+      allowLan,
+      logLevel: level as AppSettings['logLevel'],
+      autoStart: asBool(rec.autoStart, false),
+      activeProfileId,
+      bitbrowserPort,
+    },
+  }
+}
+
+function parseResidential(raw: unknown[]): { ok: true; rows: ResidentialNode[] } | { ok: false; error: string } {
+  const rows: ResidentialNode[] = []
+  const seen = new Set<string>()
+  for (const item of raw) {
+    const rec = asRecord(item)
+    if (!rec || typeof rec.id !== 'string' || rec.id.length === 0 || typeof rec.host !== 'string' || typeof rec.label !== 'string') {
+      return { ok: false, error: '住宅节点缺少 id、名称或地址' }
+    }
+    const port = asPort(rec.port)
+    if (port === null) return { ok: false, error: `住宅节点「${rec.label}」端口非法` }
+    const source = typeof rec.source === 'string' && (RESIDENTIAL_SOURCES as readonly string[]).includes(rec.source)
+      ? (rec.source as ResidentialSource)
+      : 'manual'
+    const key = `${rec.host.toLowerCase()}:${port}:${String(rec.username ?? '').toLowerCase()}`
+    if (seen.has(rec.id) || seen.has(key)) return { ok: false, error: `住宅节点「${rec.label}」与快照内其它节点重复` }
+    seen.add(rec.id)
+    seen.add(key)
+    rows.push({
+      id: rec.id,
+      label: rec.label,
+      host: rec.host,
+      port,
+      username: typeof rec.username === 'string' ? rec.username : '',
+      password: typeof rec.password === 'string' ? rec.password : '',
+      source,
+      enabled: asBool(rec.enabled, true),
+      createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : Date.now(),
+      updatedAt: Date.now(),
+    })
+  }
+  return { ok: true, rows }
+}
+
+function parseTransit(raw: unknown[]): { ok: true; rows: TransitNode[] } | { ok: false; error: string } {
+  const rows: TransitNode[] = []
+  const seenId = new Set<string>()
+  const seenLabel = new Set<string>()
+  for (const item of raw) {
+    const rec = asRecord(item)
+    if (!rec || typeof rec.id !== 'string' || rec.id.length === 0 || typeof rec.label !== 'string' || typeof rec.host !== 'string') {
+      return { ok: false, error: '中转节点缺少 id、名称或地址' }
+    }
+    const port = asPort(rec.port)
+    if (port === null) return { ok: false, error: `中转节点「${rec.label}」端口非法` }
+    if (typeof rec.protocol !== 'string' || !(TRANSIT_PROTOCOLS as readonly string[]).includes(rec.protocol)) {
+      return { ok: false, error: `中转节点「${rec.label}」协议不受支持` }
+    }
+    if (seenId.has(rec.id) || seenLabel.has(rec.label)) return { ok: false, error: `中转节点「${rec.label}」与快照内其它节点重复` }
+    seenId.add(rec.id)
+    seenLabel.add(rec.label)
+    rows.push({
+      id: rec.id,
+      label: rec.label,
+      protocol: rec.protocol as TransitProtocol,
+      host: rec.host,
+      port,
+      username: typeof rec.username === 'string' ? rec.username : '',
+      password: typeof rec.password === 'string' ? rec.password : '',
+      method: typeof rec.method === 'string' ? rec.method : '',
+      uuid: typeof rec.uuid === 'string' ? rec.uuid : '',
+      sni: typeof rec.sni === 'string' ? rec.sni : '',
+      tls: asBool(rec.tls, false),
+      enabled: asBool(rec.enabled, true),
+      createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : Date.now(),
+      updatedAt: Date.now(),
+    })
+  }
+  return { ok: true, rows }
+}
+
+function parseSlots(
+  raw: unknown[],
+  residentialIds: Set<string>,
+  transitIds: Set<string>,
+): { ok: true; rows: AccountSlot[] } | { ok: false; error: string } {
+  const rows: AccountSlot[] = []
+  const seenId = new Set<string>()
+  const seenName = new Set<string>()
+  const seenPort = new Set<number>()
+  const seenBit = new Set<string>()
+  for (const item of raw) {
+    const rec = asRecord(item)
+    if (!rec || typeof rec.id !== 'string' || rec.id.length === 0 || typeof rec.name !== 'string') {
+      return { ok: false, error: '账号槽位缺少 id 或名称' }
+    }
+    const localPort = asPort(rec.localPort)
+    if (localPort === null) return { ok: false, error: `槽位「${rec.name}」本地端口非法` }
+    const residentialId = typeof rec.residentialId === 'string' && rec.residentialId.length > 0 ? rec.residentialId : null
+    const transitId = typeof rec.transitId === 'string' && rec.transitId.length > 0 ? rec.transitId : null
+    if (residentialId && !residentialIds.has(residentialId)) {
+      return { ok: false, error: `槽位「${rec.name}」引用了快照中不存在的住宅节点` }
+    }
+    if (transitId && !transitIds.has(transitId)) {
+      return { ok: false, error: `槽位「${rec.name}」引用了快照中不存在的中转节点` }
+    }
+    const bitbrowserId = typeof rec.bitbrowserId === 'string' && rec.bitbrowserId.trim().length > 0 ? rec.bitbrowserId.trim() : null
+    if (seenId.has(rec.id) || seenName.has(rec.name) || seenPort.has(localPort) || (bitbrowserId && seenBit.has(bitbrowserId))) {
+      return { ok: false, error: `槽位「${rec.name}」的名称、端口或比特环境与快照内其它槽位重复` }
+    }
+    seenId.add(rec.id)
+    seenName.add(rec.name)
+    seenPort.add(localPort)
+    if (bitbrowserId) seenBit.add(bitbrowserId)
+    const platform = typeof rec.platform === 'string' && (SLOT_PLATFORMS as readonly string[]).includes(rec.platform)
+      ? (rec.platform as SlotPlatform)
+      : 'other'
+    const health = rec.healthStatus
+    const healthStatus = health === 'PASS' || health === 'WARN' || health === 'BLOCK' ? health : ''
+    rows.push({
+      id: rec.id,
+      name: rec.name,
+      residentialId,
+      transitId,
+      useTransit: asBool(rec.useTransit, false),
+      targetCountry: typeof rec.targetCountry === 'string' ? rec.targetCountry.slice(0, 2).toUpperCase() : '',
+      localPort,
+      enabled: asBool(rec.enabled, true),
+      createdAt: typeof rec.createdAt === 'number' ? rec.createdAt : Date.now(),
+      updatedAt: Date.now(),
+      bitbrowserId,
+      bitbrowserName: typeof rec.bitbrowserName === 'string' && rec.bitbrowserName.length > 0 ? rec.bitbrowserName : null,
+      accountHandle: typeof rec.accountHandle === 'string' ? rec.accountHandle : '',
+      notes: typeof rec.notes === 'string' ? rec.notes : '',
+      healthStatus,
+      healthCheckedAt: typeof rec.healthCheckedAt === 'number' ? rec.healthCheckedAt : null,
+      platform,
+    })
+  }
+  return { ok: true, rows }
+}
+
+/**
+ * 用快照覆盖住宅、中转、槽位，以及快照里携带的设置。
+ * 先整份校验再进事务：校验失败时现有数据库保持原样。档案表不在快照里，不删除。
+ */
+export function restoreSnapshot(snapshot: BackupSnapshot):
+  | { ok: true; residential: number; transit: number; slots: number; settingsRestored: boolean }
+  | { ok: false; error: string } {
+  const residential = parseResidential(snapshot.residential)
+  if (!residential.ok) return residential
+  const transit = parseTransit(snapshot.transit)
+  if (!transit.ok) return transit
+  const slots = parseSlots(
+    snapshot.slots,
+    new Set(residential.rows.map((row) => row.id)),
+    new Set(transit.rows.map((row) => row.id)),
+  )
+  if (!slots.ok) return slots
+
+  let settings: AppSettings | null = null
+  if (snapshot.settings !== undefined) {
+    const parsed = parseSettings(snapshot.settings)
+    if (!parsed.ok) return parsed
+    settings = parsed.settings
+  }
+
+  const conn = openDatabase()
+  const tx = conn.transaction(() => {
+    // 槽位外键指向节点。先删槽位（体检记录级联删除），再删节点，最后按原 id 写回。
+    conn.prepare('DELETE FROM account_slots').run()
+    conn.prepare('DELETE FROM transit_nodes').run()
+    conn.prepare('DELETE FROM residential_nodes').run()
+    for (const row of residential.rows) saveResidential(row)
+    for (const row of transit.rows) saveTransit(row)
+    for (const row of slots.rows) saveSlot(row)
+    if (settings) writeSettings(settings)
+  })
+  try {
+    tx()
+  } catch (error) {
+    return { ok: false, error: error instanceof Error ? error.message : String(error) }
+  }
+  logger.info(
+    'backup',
+    `已还原快照：住宅 ${residential.rows.length} / 中转 ${transit.rows.length} / 槽位 ${slots.rows.length} / 设置 ${settings ? '是' : '保留'}`,
+  )
+  return {
+    ok: true,
+    residential: residential.rows.length,
+    transit: transit.rows.length,
+    slots: slots.rows.length,
+    settingsRestored: settings !== null,
   }
 }
 

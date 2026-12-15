@@ -99,6 +99,7 @@ const api: NetAnchorApi = {
     list: () => invoke(IPC_CHANNELS.backupList),
     export: () => invoke(IPC_CHANNELS.backupExport),
     import: (fileName: string) => invoke(IPC_CHANNELS.backupImport, { fileName }),
+    restore: () => invoke(IPC_CHANNELS.backupRestore),
     remove: (fileName: string) => invoke(IPC_CHANNELS.backupDelete, { fileName }),
     preview: (fileName: string) => invoke(IPC_CHANNELS.backupPreview, { fileName }),
   },

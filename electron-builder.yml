@@ -72,3 +72,5 @@ nsis:
   installerLanguages:
     - zh_CN
   displayLanguageSelector: false
+  # 覆盖安装前先把 db / backups / logs 挪到 TEMP，新文件落地后再拷回
+  include: build/installer.nsh
