@@ -2,6 +2,7 @@
  * 账号槽位服务：CRUD + 端口唯一性 + 中转开关。
  */
 import type { AccountSlot, AccountSlotView } from '@shared/domain'
+import { SLOT_PORT_RANGE_START } from '@shared/domain'
 import {
   fail,
   requireBoolean,
@@ -18,6 +19,7 @@ import { getResidential } from './storeResidential'
 import { getTransit } from './storeTransit'
 import {
   deleteSlot,
+  findSlotByBitbrowserId,
   getSlot,
   getSlotByName,
   listSlotViews,
@@ -26,6 +28,7 @@ import {
   saveSlot,
   slotPortTaken,
   slotToView,
+  usedLocalPorts,
 } from './storeSlot'
 
 export interface SlotDraft {
@@ -46,6 +49,14 @@ export interface SlotDraft {
 }
 
 const COUNTRY_RE = /^[A-Za-z]{2}$/
+
+/** undefined = 调用方没传，保留原绑定；null / 空串 = 明确解除 */
+function normalizeBitbrowserId(value: string | null | undefined): string | null | undefined {
+  if (value === undefined) return undefined
+  if (typeof value !== 'string') return null
+  const trimmed = value.trim()
+  return trimmed.length > 0 ? trimmed : null
+}
 
 export const slotService = {
   list(): AccountSlotView[] {
@@ -93,6 +104,19 @@ export const slotService = {
       errors.push({ path: 'slot.targetCountry', code: 'invalid_country', message: '目标国家必须是两位国家码，如 US / JP' })
     }
 
+    // 空字符串视为解除绑定；undefined 表示这次编辑没带该字段，沿用原值
+    const bitbrowserId = normalizeBitbrowserId(draft.bitbrowserId)
+    if (bitbrowserId) {
+      const owner = findSlotByBitbrowserId(bitbrowserId)
+      if (owner && owner.id !== existing?.id) {
+        errors.push({
+          path: 'slot.bitbrowserId',
+          code: 'duplicate',
+          message: `该比特环境已被槽位「${owner.name}」绑定`,
+        })
+      }
+    }
+
     // 本地隔离端口必须唯一
     if (localPort > 0 && slotPortTaken(localPort, existing?.id)) {
       errors.push({
@@ -135,10 +159,13 @@ export const slotService = {
       createdAt: existing?.createdAt ?? now,
       updatedAt: now,
       // Phase 4 台账字段：未提供时沿用已有值，避免编辑时被清空
-      bitbrowserId:
-        draft.bitbrowserId !== undefined ? draft.bitbrowserId : (existing?.bitbrowserId ?? null),
+      bitbrowserId: bitbrowserId !== undefined ? bitbrowserId : (existing?.bitbrowserId ?? null),
       bitbrowserName:
-        draft.bitbrowserName !== undefined ? draft.bitbrowserName : (existing?.bitbrowserName ?? null),
+        bitbrowserId === null
+          ? null
+          : draft.bitbrowserName !== undefined
+            ? draft.bitbrowserName
+            : (existing?.bitbrowserName ?? null),
       accountHandle: draft.accountHandle ?? existing?.accountHandle ?? '',
       notes: draft.notes ?? existing?.notes ?? '',
       healthStatus: existing?.healthStatus ?? '',
@@ -174,6 +201,22 @@ export const slotService = {
   /** 住宅节点是否仍被槽位引用，删除前提示用 */
   isResidentialReferenced(id: string): boolean {
     return residentialReferencedBy(id)
+  },
+
+  /**
+   * 从 21001 起找一个数据库和本机都空闲的端口。
+   * 手动新建留空与比特同步共用这一处，避免两套起点。
+   */
+  async allocateLocalPort(taken?: Set<number>, from = SLOT_PORT_RANGE_START): Promise<number | null> {
+    const used = taken ?? usedLocalPorts()
+    for (let port = from; port < from + 800; port += 1) {
+      if (used.has(port)) continue
+      const probe = await probePort('127.0.0.1', port, 'tcp')
+      if (!probe.available) continue
+      used.add(port)
+      return port
+    }
+    return null
   },
 
   /** 探测槽位本地端口是否空闲（用于创建前预检） */

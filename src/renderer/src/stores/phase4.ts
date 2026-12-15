@@ -9,7 +9,8 @@ import type {
   LaunchResult,
   ProxySyncResult,
 } from '@shared/domain'
-import type { IpcFailure, IpcResult, OpsMetrics } from '@shared/ipc'
+import type { BitbrowserImportPayload, IpcFailure, IpcResult, OpsMetrics } from '@shared/ipc'
+import { reconcileMessage } from './reconcileMessage'
 
 export interface LaunchBlock {
   slotId: string
@@ -29,6 +30,8 @@ export interface Phase4State {
   launching: Record<string, boolean>
   connecting: boolean
   loadingProfiles: boolean
+  /** 最近一次拉取环境失败，视为本地 API 离线 */
+  apiOffline: boolean
   lastToast: { kind: 'ok' | 'error' | 'warn'; message: string } | null
 }
 
@@ -42,6 +45,7 @@ const state = reactive<Phase4State>({
   launching: {},
   connecting: false,
   loadingProfiles: false,
+  apiOffline: false,
   lastToast: null,
 })
 
@@ -88,34 +92,46 @@ export function usePhase4() {
     }
   }
 
-  /** 拉取未绑定环境（同步弹窗用） */
-  async function loadUnbound(): Promise<void> {
+  /**
+   * 拉取未绑定环境。
+   * quiet 用于抽屉和「未绑定」选择器：离线时由界面自己写明原因，不再弹一条泛化错误。
+   */
+  async function loadUnbound(options?: { quiet?: boolean }): Promise<'online' | 'offline'> {
     state.loadingProfiles = true
     try {
       const { data, error } = await unwrap(api().bitbrowser.unbound())
       if (data) {
         state.unbound = data
-        if (data.length === 0) notify('warn', '没有可同步的环境（可能全部已绑定）')
-      } else if (error) {
-        notify('error', error.message)
+        state.apiOffline = false
+        if (!options?.quiet && data.length === 0) notify('warn', '没有可同步的环境（可能全部已绑定）')
+        return 'online'
       }
+      state.unbound = []
+      state.apiOffline = true
+      if (!options?.quiet && error) notify('error', error.message)
+      return 'offline'
     } finally {
       state.loadingProfiles = false
     }
   }
 
-  /** 勾选环境批量建槽位（端口自 21001 自动分配） */
-  async function importProfiles(
-    items: { bitbrowserId: string; name: string; platform: string; accountHandle?: string }[],
-  ): Promise<boolean> {
-    const { data, error } = await unwrap(api().bitbrowser.importProfiles({ items }))
+  /** 勾选环境批量建槽位（端口自 21001 自动分配），成功后主进程会重载配置并下发代理 */
+  async function importProfiles(payload: BitbrowserImportPayload): Promise<boolean> {
+    const { data, error } = await unwrap(api().bitbrowser.importProfiles(payload))
     if (data) {
       const failCount = data.failed.length
-      notify(
-        failCount > 0 ? 'warn' : 'ok',
-        `已创建 ${data.created.length} 个槽位${failCount > 0 ? `，${failCount} 个失败` : ''}`,
-      )
-      return data.created.length > 0
+      if (data.created.length === 0) {
+        notify('error', data.failed[0]?.reason ?? error?.message ?? '没有槽位被创建')
+        return false
+      }
+      const summary = `已创建 ${data.created.length} 个槽位${failCount > 0 ? `，${failCount} 个失败` : ''}`
+      if (data.reconcile) {
+        const toast = reconcileMessage(summary, data.reconcile)
+        notify(toast.kind, toast.message)
+      } else {
+        notify(failCount > 0 ? 'warn' : 'ok', summary)
+      }
+      return true
     }
     if (error) notify('error', error.message)
     return false

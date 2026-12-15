@@ -144,6 +144,32 @@ export interface SlotDraftInput {
   targetCountry: string
   localPort: number
   enabled: boolean
+  /** 传 null 表示解除绑定；不传则沿用已保存的环境 */
+  bitbrowserId?: string | null
+  bitbrowserName?: string | null
+  accountHandle?: string
+  notes?: string
+  platform?: string
+}
+
+/** 槽位写入后的自动重载结果。配置或代理失败不回滚已入库的槽位。 */
+export interface SlotReconcileReport {
+  configApplied: boolean
+  sidecarRestarted: boolean
+  kernelChecked: boolean
+  warnings: string[]
+  configError: string | null
+  proxy: { slotId: string; synced: boolean; detail: string }[]
+}
+
+export interface SlotWriteResult {
+  slot: AccountSlotView
+  reconcile: SlotReconcileReport
+}
+
+export interface SlotDeleteResult {
+  deleted: boolean
+  reconcile: SlotReconcileReport
 }
 
 /** 矩阵页一行所需的全部信息（视图 + 最新体检结论） */
@@ -187,7 +213,19 @@ export interface SlotImportItem {
 
 export interface BitbrowserImportPayload {
   items: SlotImportItem[]
+  /** 本批槽位共用的静态住宅节点 */
+  residentialId: string
+  transitId?: string | null
+  useTransit?: boolean
+  targetCountry?: string
   port?: number
+}
+
+export interface BitbrowserImportResult {
+  created: AccountSlotView[]
+  failed: { name: string; reason: string }[]
+  /** 一个都没建成时为 null，避免空跑一次内核重载 */
+  reconcile: SlotReconcileReport | null
 }
 
 export interface BackupImportPayload {
@@ -338,8 +376,8 @@ export interface NetAnchorApi {
   /** Phase 2：账号槽位 */
   slots: {
     list(): Promise<IpcResult<AccountSlotView[]>>
-    upsert(input: SlotDraftInput): Promise<IpcResult<AccountSlotView>>
-    remove(id: string): Promise<IpcResult<{ deleted: boolean }>>
+    upsert(input: SlotDraftInput): Promise<IpcResult<SlotWriteResult>>
+    remove(id: string): Promise<IpcResult<SlotDeleteResult>>
     /** 一键切换直连 / 中转加速，并自动触发配置重载 */
     setTransit(id: string, useTransit: boolean): Promise<IpcResult<SlotConfigApplyResult>>
     probePort(port: number): Promise<IpcResult<{ available: boolean; reason: string | null }>>
@@ -358,7 +396,7 @@ export interface NetAnchorApi {
     profiles(port?: number): Promise<IpcResult<BitBrowserProfile[]>>
     unbound(port?: number): Promise<IpcResult<BitBrowserProfile[]>>
     /** 勾选环境批量建槽位，端口自 21001 起自动分配 */
-    importProfiles(payload: BitbrowserImportPayload): Promise<IpcResult<{ created: AccountSlotView[]; failed: { name: string; reason: string }[] }>>
+    importProfiles(payload: BitbrowserImportPayload): Promise<IpcResult<BitbrowserImportResult>>
     /** 把槽位隔离端口写入比特环境代理 */
     syncProxy(slotId: string, port?: number): Promise<IpcResult<ProxySyncResult>>
     /** 启动窗口（含风控硬互锁门禁） */

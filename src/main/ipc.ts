@@ -7,13 +7,13 @@ import type {
   ActivateResult,
 } from '@shared/ipc'
 import { IPC_CHANNELS } from '@shared/ipc'
-import type { AppSettings, ConfigPreview, HealthSnapshot, LogLine, RuntimePaths, SidecarStatus } from '@shared/domain'
+import type { AppSettings, ConfigPreview, HealthSnapshot, LogLine, PortProbe, RuntimePaths, SidecarStatus } from '@shared/domain'
 import type { FieldError } from '@shared/validate'
 import { activeConfigMeta, materializeConfig, toPreview } from './configWriter'
 import { databaseSizeBytes, getProfile, listProfiles } from './store'
 import { appVersion, ensureRuntimeDirs, getRuntimePaths, isInsideRuntime } from './paths'
 import { logger, logBus } from './logger'
-import { probeAppPorts } from './portProbe'
+import { listeningPids, probeAppPorts } from './portProbe'
 import { profileService } from './profileService'
 import { settingsService } from './settingsService'
 import { sidecar } from './sidecar'
@@ -55,6 +55,39 @@ function isProfileDraft(value: unknown): value is ProfileDraft {
 
 function requireString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value.trim() : null
+}
+
+/**
+ * 控制端口被当前 sidecar 监听时，总览不应报成红色冲突。
+ * available 保持 false：这个结果只给诊断页看，不能让配置生成误以为端口空闲。
+ * 查不到监听进程时，只要 sidecar 处于 running，就按自身占用展示。
+ */
+async function annotateControlPort(probes: PortProbe[], controlPort: number): Promise<PortProbe[]> {
+  const status = sidecar.status()
+  const annotated: PortProbe[] = []
+  for (const probe of probes) {
+    const idle = { ...probe, heldBySelf: false }
+    if (probe.port !== controlPort || probe.protocol !== 'tcp' || probe.available) {
+      annotated.push(idle)
+      continue
+    }
+    if (status.phase !== 'running' || status.pid === null) {
+      annotated.push(idle)
+      continue
+    }
+    const pids = await listeningPids(probe.port)
+    const owned = pids === null || pids.includes(status.pid)
+    if (!owned) {
+      annotated.push(idle)
+      continue
+    }
+    annotated.push({
+      ...probe,
+      heldBySelf: true,
+      reason: '内核运行中（当前进程占用）',
+    })
+  }
+  return annotated
 }
 
 /**
@@ -271,7 +304,10 @@ export function registerIpcHandlers(getWindow: () => BrowserWindow | null): void
     guard<DiagnosticsReport>('ipc.diagnostics', async () => {
       const settings = settingsService.get()
       const host = settings.listenAddress === '0.0.0.0' ? '127.0.0.1' : settings.listenAddress
-      const portProbes = await probeAppPorts(host, settings.listenPort, settings.controlPort)
+      const portProbes = await annotateControlPort(
+        await probeAppPorts(host, settings.listenPort, settings.controlPort),
+        settings.controlPort,
+      )
       const profiles = listProfiles()
       return ok<DiagnosticsReport>({
         generatedAt: Date.now(),

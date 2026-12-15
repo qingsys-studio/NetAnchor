@@ -273,14 +273,17 @@ onMounted(runDiagnostics)
           <div class="flex items-center gap-2.5">
             <span
               class="h-1.5 w-1.5 rounded-full"
-              :class="probe.available ? 'bg-emerald-400' : 'bg-rose-400'"
+              :class="probe.heldBySelf || probe.available ? 'bg-emerald-400' : 'bg-rose-400'"
             />
             <span class="hud-mono text-[11.5px] text-slate-300">
               {{ probe.protocol.toUpperCase() }} {{ probe.host }}:{{ probe.port }}
             </span>
           </div>
-          <span class="hud-mono text-[10.5px]" :class="probe.available ? 'text-slate-500' : 'text-rose-300'">
-            {{ probe.available ? 'AVAILABLE' : (probe.reason ?? 'OCCUPIED') }}
+          <span
+            class="hud-mono text-right text-[10.5px]"
+            :class="probe.heldBySelf ? 'text-emerald-300' : probe.available ? 'text-slate-500' : 'text-rose-300'"
+          >
+            {{ probe.heldBySelf ? '内核运行中（当前进程占用）' : probe.available ? 'AVAILABLE' : (probe.reason ?? 'OCCUPIED') }}
           </span>
         </div>
         <div v-if="!diagnostics" class="col-span-2 py-4 text-center text-[11.5px] text-slate-600">

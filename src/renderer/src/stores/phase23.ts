@@ -11,6 +11,7 @@ import type {
   TransitNodeView,
 } from '@shared/domain'
 import type { IpcFailure, IpcResult, SlotMatrixRow } from '@shared/ipc'
+import { reconcileMessage } from './reconcileMessage'
 
 export interface Phase23State {
   residential: ResidentialNodeView[]
@@ -187,7 +188,8 @@ export function usePhase23() {
   async function saveSlot(draft: Record<string, unknown>): Promise<boolean> {
     const { data, error } = await unwrap(api().slots.upsert(draft as never))
     if (data) {
-      notify('ok', `账号槽位「${data.name}」已保存`)
+      const toast = reconcileMessage(`账号槽位「${data.slot.name}」已保存`, data.reconcile)
+      notify(toast.kind, toast.message)
       await refreshSlots()
       await refreshMatrix()
       return true
@@ -199,13 +201,17 @@ export function usePhase23() {
     return false
   }
 
-  async function removeSlot(id: string): Promise<void> {
+  async function removeSlot(id: string): Promise<boolean> {
     const { data, error } = await unwrap(api().slots.remove(id))
     if (data?.deleted) {
-      notify('ok', '账号槽位已删除')
+      const toast = reconcileMessage('账号槽位已删除', data.reconcile)
+      notify(toast.kind, toast.message)
       await refreshSlots()
       await refreshMatrix()
-    } else if (error) notify('error', error.message)
+      return true
+    }
+    if (error) notify('error', error.message)
+    return false
   }
 
   /** 一键切换直连/中转，成功后自动重载配置 */

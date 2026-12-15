@@ -8,11 +8,14 @@ import { ipcMain } from 'electron'
 import type {
   IpcResult,
   BackupImportPayload,
+  BitbrowserImportResult,
   OpsMetrics,
   SlotImportItem,
+  SlotReconcileReport,
 } from '@shared/ipc'
 import { IPC_CHANNELS } from '@shared/ipc'
 import type {
+  AccountSlot,
   AccountSlotView,
   BackupFileInfo,
   BackupImportResult,
@@ -21,7 +24,7 @@ import type {
   LaunchResult,
   ProxySyncResult,
 } from '@shared/domain'
-import { SLOT_PLATFORMS, SLOT_PORT_RANGE_START, type SlotPlatform } from '@shared/domain'
+import { SLOT_PLATFORMS, type SlotPlatform } from '@shared/domain'
 import type { FieldError } from '@shared/validate'
 import {
   deleteBackup,
@@ -32,13 +35,13 @@ import {
 } from './backupService'
 import { bitbrowser, type BitBrowserOptions } from './integrations/bitbrowser'
 import { logger } from './logger'
-import { probePort } from './portProbe'
+import { reconcileAfterSlotChange } from './slotReconcile'
 import { settingsService } from './settingsService'
 import { sidecar } from './sidecar'
 import { slotService } from './slotService'
 import { boundBitbrowserIds, getSlot, listSlots, newSlotId, usedLocalPorts } from './storeSlot'
-import { listTransit } from './storeTransit'
-import { listResidential } from './storeResidential'
+import { getTransit, listTransit } from './storeTransit'
+import { getResidential, listResidential } from './storeResidential'
 import { latestCheckForSlot } from './storeCompliance'
 
 function ok<T>(data: T): IpcResult<T> {
@@ -75,21 +78,6 @@ function bbOptions(overridePort?: unknown): BitBrowserOptions {
     ? overridePort
     : settings.bitbrowserPort
   return { port }
-}
-
-/**
- * 从起始端口开始找一个空闲且未被占用的端口。
- * 需要同时满足：数据库未占用 且 本机可 bind。
- */
-async function allocateLocalPort(taken: Set<number>, from = SLOT_PORT_RANGE_START): Promise<number | null> {
-  for (let port = from; port < from + 800; port += 1) {
-    if (taken.has(port)) continue
-    const probe = await probePort('127.0.0.1', port, 'tcp')
-    if (!probe.available) continue
-    taken.add(port)
-    return port
-  }
-  return null
 }
 
 /**
@@ -198,65 +186,73 @@ export function registerPhase4Handlers(): void {
     }),
   )
 
-  /** 勾选环境批量建槽位，端口从 21001 起自动分配 */
+  /** 勾选环境批量建槽位。住宅/中转来自弹窗，端口从 21001 起自动分配 */
   ipcMain.handle(IPC_CHANNELS.bitbrowserImport, (_e, raw: unknown) =>
-    guard<{ created: AccountSlotView[]; failed: { name: string; reason: string }[] }>(
-      'ipc.bb.import',
-      async () => {
-        const rec = asRecord(raw)
-        const items = Array.isArray(rec?.items) ? (rec.items as SlotImportItem[]) : []
-        if (items.length === 0) return err('invalid_argument', '未选择任何环境')
+    guard<BitbrowserImportResult>('ipc.bb.import', async () => {
+      const rec = asRecord(raw)
+      const items = Array.isArray(rec?.items) ? (rec.items as SlotImportItem[]) : []
+      if (items.length === 0) return err('invalid_argument', '未选择任何环境')
 
-        const residentialId = listResidential()[0]?.id ?? null
-        if (!residentialId) {
-          return err(
-            'residential_missing',
-            '尚无静态住宅节点，无法创建槽位。请先在「住宅节点池」导入节点。',
-          )
+      const residentialId = typeof rec?.residentialId === 'string' ? rec.residentialId : ''
+      if (!residentialId || !getResidential(residentialId)) {
+        return err('residential_missing', '请选择一个静态住宅节点。若节点池为空，请先导入住宅节点。')
+      }
+
+      const transitId = typeof rec?.transitId === 'string' && rec.transitId.length > 0 ? rec.transitId : null
+      const useTransit = rec?.useTransit === true
+      if (useTransit && (!transitId || !getTransit(transitId))) {
+        return err('validation_failed', '开启中转时必须选择有效的中转节点')
+      }
+      const targetCountry = (typeof rec?.targetCountry === 'string' ? rec.targetCountry : '').toUpperCase().slice(0, 2)
+
+      const taken = usedLocalPorts()
+      const created: AccountSlotView[] = []
+      const createdSlots: AccountSlot[] = []
+      const failed: { name: string; reason: string }[] = []
+
+      for (const item of items) {
+        if (typeof item?.bitbrowserId !== 'string' || item.bitbrowserId.length === 0) {
+          failed.push({ name: String(item?.name ?? '未知'), reason: '缺少环境 id' })
+          continue
         }
-
-        const taken = usedLocalPorts()
-        const created: AccountSlotView[] = []
-        const failed: { name: string; reason: string }[] = []
-
-        for (const item of items) {
-          if (typeof item?.bitbrowserId !== 'string' || item.bitbrowserId.length === 0) {
-            failed.push({ name: String(item?.name ?? '未知'), reason: '缺少环境 id' })
-            continue
-          }
-          const port = await allocateLocalPort(taken)
-          if (port === null) {
-            failed.push({ name: item.name, reason: '没有可用的本地端口' })
-            continue
-          }
-          const platform: SlotPlatform = isSlotPlatform(item.platform) ? item.platform : 'other'
-
-          const result = slotService.upsert({
-            id: newSlotId(),
-            name: (item.name || item.bitbrowserId).slice(0, 60),
-            residentialId,
-            transitId: item.transitId ?? null,
-            useTransit: item.useTransit === true,
-            targetCountry: (item.targetCountry ?? '').toUpperCase().slice(0, 2),
-            localPort: port,
-            enabled: true,
-            bitbrowserId: item.bitbrowserId,
-            bitbrowserName: item.name,
-            accountHandle: item.accountHandle ?? '',
-            notes: '',
-            platform,
-          })
-          if (result.ok) {
-            created.push(slotService.view(result.value))
-          } else {
-            failed.push({ name: item.name, reason: result.errors[0]?.message ?? '创建失败' })
-          }
+        const port = await slotService.allocateLocalPort(taken)
+        if (port === null) {
+          failed.push({ name: item.name, reason: '没有可用的本地端口' })
+          continue
         }
+        const platform: SlotPlatform = isSlotPlatform(item.platform) ? item.platform : 'other'
 
-        logger.info('bitbrowser', `批量同步完成：成功 ${created.length}，失败 ${failed.length}`)
-        return ok({ created, failed })
-      },
-    ),
+        const result = slotService.upsert({
+          id: newSlotId(),
+          name: (item.name || item.bitbrowserId).slice(0, 60),
+          residentialId,
+          transitId,
+          useTransit,
+          targetCountry,
+          localPort: port,
+          enabled: true,
+          bitbrowserId: item.bitbrowserId,
+          bitbrowserName: item.name,
+          accountHandle: item.accountHandle ?? '',
+          notes: '',
+          platform,
+        })
+        if (result.ok) {
+          created.push(slotService.view(result.value))
+          createdSlots.push(result.value)
+        } else {
+          failed.push({ name: item.name, reason: result.errors[0]?.message ?? '创建失败' })
+        }
+      }
+
+      let reconcile: SlotReconcileReport | null = null
+      if (createdSlots.length > 0) {
+        reconcile = await reconcileAfterSlotChange(createdSlots)
+      }
+
+      logger.info('bitbrowser', `批量同步完成：成功 ${created.length}，失败 ${failed.length}`)
+      return ok({ created, failed, reconcile })
+    }),
   )
 
   ipcMain.handle(IPC_CHANNELS.bitbrowserSyncProxy, (_e, raw: unknown) =>

@@ -1,6 +1,10 @@
+import { execFile } from 'node:child_process'
 import { createServer } from 'node:net'
 import { createSocket } from 'node:dgram'
+import { promisify } from 'node:util'
 import type { PortProbe } from '@shared/domain'
+
+const execFileAsync = promisify(execFile)
 
 /**
  * 探测超时上限。
@@ -69,7 +73,37 @@ function probeUdp(host: string, port: number): Promise<{ available: boolean; rea
 
 export async function probePort(host: string, port: number, protocol: 'tcp' | 'udp'): Promise<PortProbe> {
   const { available, reason } = protocol === 'tcp' ? await probeTcp(host, port) : await probeUdp(host, port)
-  return { port, host, protocol, available, reason }
+  return { port, host, protocol, available, reason, heldBySelf: false }
+}
+
+/**
+ * 查出正在监听该 TCP 端口的进程号。
+ * 总览要把「自己的 sing-box」和「别的程序占着端口」区分开；bind 探测只能看到占用，看不到是谁。
+ * 查不到（命令失败）时返回 null，调用方自行决定是否降级。
+ */
+export async function listeningPids(port: number): Promise<number[] | null> {
+  if (process.platform !== 'win32') return null
+  try {
+    const { stdout } = await execFileAsync('netstat', ['-ano', '-p', 'tcp'], {
+      windowsHide: true,
+      timeout: 2500,
+    })
+    const pids = new Set<number>()
+    for (const line of stdout.split(/\r?\n/)) {
+      const parts = line.trim().split(/\s+/)
+      if (parts[0] !== 'TCP' || parts.length < 5) continue
+      const state = parts[3] ?? ''
+      if (!/^(LISTEN|LISTENING|侦听)$/i.test(state)) continue
+      const local = parts[1] ?? ''
+      const colon = local.lastIndexOf(':')
+      if (colon < 0 || local.slice(colon + 1) !== String(port)) continue
+      const pid = Number(parts[parts.length - 1])
+      if (Number.isInteger(pid) && pid > 0) pids.add(pid)
+    }
+    return [...pids]
+  } catch {
+    return null
+  }
 }
 
 /** 一次性探测本应用关心的全部端口 */

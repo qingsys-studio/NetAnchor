@@ -9,8 +9,10 @@ import type {
   ResidentialImportInput,
   ResidentialImportResult,
   SlotConfigApplyResult,
+  SlotDeleteResult,
   SlotDraftInput,
   SlotMatrixRow,
+  SlotWriteResult,
   TransitDraftInput,
 } from '@shared/ipc'
 import { IPC_CHANNELS } from '@shared/ipc'
@@ -29,12 +31,10 @@ import { logger } from './logger'
 import { residentialService } from './residentialService'
 import { transitService } from './transitService'
 import { slotService } from './slotService'
-import { materializeSlotConfig } from './slotConfigWriter'
-import { sidecar } from './sidecar'
-import { settingsService } from './settingsService'
+import { applyActiveSlotConfig, reconcileAfterSlotChange } from './slotReconcile'
 import { getResidential } from './storeResidential'
 import { getTransit } from './storeTransit'
-import { listSlots, updateSlotHealth } from './storeSlot'
+import { updateSlotHealth } from './storeSlot'
 import { latestCheckForSlot, listChecksForSlot } from './storeCompliance'
 
 function ok<T>(data: T): IpcResult<T> {
@@ -70,36 +70,38 @@ function asSource(value: unknown): ResidentialSource {
     : 'manual'
 }
 
+/** 新建时端口留空或为 0，从 21001 起分配；已填写的端口交给 upsert 校验 */
+function needsAutoPort(value: unknown): boolean {
+  if (value === undefined || value === null) return true
+  if (typeof value === 'number') return value < 1
+  if (typeof value === 'string') {
+    const trimmed = value.trim()
+    if (trimmed === '') return true
+    return Number(trimmed) === 0
+  }
+  return false
+}
+
+async function fillNewSlotPort(
+  rec: Record<string, unknown>,
+): Promise<{ ok: true; value: SlotDraftInput } | { ok: false; result: IpcResult<SlotWriteResult> }> {
+  const draft = { ...rec } as unknown as SlotDraftInput
+  const isNew = typeof draft.id !== 'string' || draft.id.length === 0
+  if (isNew && needsAutoPort(draft.localPort)) {
+    const allocated = await slotService.allocateLocalPort()
+    if (allocated === null) {
+      return { ok: false, result: err<SlotWriteResult>('port_exhausted', '没有可用的本地端口（自 21001 起）') }
+    }
+    draft.localPort = allocated
+  }
+  return { ok: true, value: draft }
+}
+
 /** 依据当前槽位重建配置并重载 sidecar，返回统一结果 */
 async function applySlotConfig(): Promise<IpcResult<SlotConfigApplyResult>> {
-  const settings = settingsService.get()
-  const slots = listSlots()
-  const wasRunning = sidecar.status().phase === 'running'
-
-  const outcome = await materializeSlotConfig(settings, slots, getResidential, getTransit, {
-    // sidecar 运行中时槽位端口被自身持有，跳过占用探测
-    portsHeldBySelf: wasRunning,
-  })
-  if (!outcome.ok) return failFrom<SlotConfigApplyResult>(outcome.errors)
-
-  if (wasRunning) {
-    sidecar.resetCrashCount()
-    sidecar.restart(outcome.configPath)
-  }
-
-  const twoHopCount = Object.values(outcome.hopsBySlot).filter((h) => h === 2).length
-  logger.info('slotConfig', `配置已应用：${Object.keys(outcome.hopsBySlot).length} 槽位，${twoHopCount} 双跳`)
-
-  return ok<SlotConfigApplyResult>({
-    slotCount: Object.keys(outcome.hopsBySlot).length,
-    twoHopCount,
-    configPath: outcome.configPath,
-    configUpdatedAt: outcome.updatedAt,
-    kernelChecked: outcome.kernelChecked,
-    sidecarRestarted: wasRunning,
-    sidecar: sidecar.status(),
-    warnings: outcome.warnings,
-  })
+  const applied = await applyActiveSlotConfig()
+  if (!applied.ok) return failFrom<SlotConfigApplyResult>(applied.errors)
+  return ok(applied.data)
 }
 
 export function registerPhase23Handlers(): void {
@@ -210,21 +212,26 @@ export function registerPhase23Handlers(): void {
   )
 
   ipcMain.handle(IPC_CHANNELS.slotUpsert, (_e, raw: unknown) =>
-    guard<AccountSlotView>('ipc.slot.upsert', () => {
+    guard<SlotWriteResult>('ipc.slot.upsert', async () => {
       const rec = asRecord(raw)
-      if (!rec) return err<AccountSlotView>('invalid_argument', '槽位数据格式非法')
-      const result = slotService.upsert(rec as unknown as SlotDraftInput)
-      if (!result.ok) return failFrom<AccountSlotView>(result.errors)
-      return ok(slotService.view(result.value))
+      if (!rec) return err<SlotWriteResult>('invalid_argument', '槽位数据格式非法')
+      const draft = await fillNewSlotPort(rec)
+      if (!draft.ok) return draft.result
+      const result = slotService.upsert(draft.value)
+      if (!result.ok) return failFrom<SlotWriteResult>(result.errors)
+      // 先入库再重载：校验失败不会留下半份配置，重载失败也不回滚已保存的槽位
+      const reconcile = await reconcileAfterSlotChange([result.value])
+      return ok({ slot: slotService.view(result.value), reconcile })
     }),
   )
 
   ipcMain.handle(IPC_CHANNELS.slotDelete, (_e, id: unknown) =>
-    guard<{ deleted: boolean }>('ipc.slot.delete', async () => {
-      if (typeof id !== 'string' || id.length === 0) return err<{ deleted: boolean }>('invalid_argument', '缺少槽位 id')
+    guard<SlotDeleteResult>('ipc.slot.delete', async () => {
+      if (typeof id !== 'string' || id.length === 0) return err<SlotDeleteResult>('invalid_argument', '缺少槽位 id')
       const result = await slotService.remove(id)
-      if (!result.ok) return failFrom<{ deleted: boolean }>(result.errors)
-      return ok(result.value)
+      if (!result.ok) return failFrom<SlotDeleteResult>(result.errors)
+      const reconcile = await reconcileAfterSlotChange([])
+      return ok({ deleted: true, reconcile })
     }),
   )
 

@@ -261,6 +261,11 @@ export interface PortProbe {
   protocol: 'tcp' | 'udp'
   available: boolean
   reason: string | null
+  /**
+   * 控制端口被当前 NetAnchor 拉起的 sing-box 监听。
+   * 只用于总览展示，不改变 available：配置生成仍要把该端口视为不可再绑定。
+   */
+  heldBySelf: boolean
 }
 
 /* ============================================================

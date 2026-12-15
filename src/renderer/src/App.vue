@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import AppSidebar, { type ViewKey } from './components/AppSidebar.vue'
 import StatusPill from './components/StatusPill.vue'
 import ToastStack from './components/ToastStack.vue'
@@ -14,7 +14,7 @@ import { ShieldExclamationPoint } from '@lucide/vue'
 import { useNetAnchor } from './stores/app'
 import { usePhase23 } from './stores/phase23'
 import { usePhase4 } from './stores/phase4'
-import type { ProfileDraft } from '@shared/ipc'
+import type { BitbrowserImportPayload, ProfileDraft } from '@shared/ipc'
 import type { AppSettings, ResidentialSource } from '@shared/domain'
 
 const app = useNetAnchor()
@@ -100,8 +100,12 @@ async function saveTransit(draft: Record<string, unknown>): Promise<void> {
   await phase23.saveTransit(draft)
 }
 
-async function saveSlot(draft: Record<string, unknown>): Promise<void> {
-  await phase23.saveSlot(draft)
+async function saveSlot(draft: Record<string, unknown>): Promise<boolean> {
+  return phase23.saveSlot(draft)
+}
+
+async function removeSlot(id: string): Promise<boolean> {
+  return phase23.removeSlot(id)
 }
 
 async function importResidential(payload: {
@@ -117,22 +121,22 @@ async function previewResidential(payload: { text: string; sourceHint: Residenti
   residentialView.value?.setPreviewResult(data)
 }
 
-async function probeSlotPort(port: number): Promise<void> {
-  const result = await phase23.probePort(port)
-  if (result) {
-    app.notify(result.available ? 'ok' : 'warn', result.available ? `端口 ${port} 可用` : `端口 ${port} 不可用`)
-  }
+async function probeSlotPort(port: number): Promise<{ available: boolean; reason: string | null } | null> {
+  return phase23.probePort(port)
 }
 
 /** Phase 4：勾选环境批量建槽位后，刷新矩阵与指标 */
-async function importBitbrowserProfiles(
-  items: { bitbrowserId: string; name: string; platform: string; accountHandle: string }[],
-): Promise<void> {
-  const created = await phase4.importProfiles(items)
+async function importBitbrowserProfiles(payload: BitbrowserImportPayload): Promise<boolean> {
+  const created = await phase4.importProfiles(payload)
   if (created) {
     await phase23.refreshAll()
     await phase4.refreshMetrics()
   }
+  return created
+}
+
+function loadBindOptions(): Promise<'online' | 'offline'> {
+  return phase4.loadUnbound({ quiet: true })
 }
 
 /** Phase 4：导入备份后刷新全部数据 */
@@ -150,6 +154,20 @@ async function openRuntime(): Promise<void> {
 }
 
 let healthTimer: number | null = null
+
+// 槽位与比特操作的提示写在各自 store 里，这里转发到全局 Toast
+watch(
+  () => p23.lastToast,
+  (toast) => {
+    if (toast) app.notify(toast.kind, toast.message)
+  },
+)
+watch(
+  () => p4.lastToast,
+  (toast) => {
+    if (toast) app.notify(toast.kind, toast.message)
+  },
+)
 
 onMounted(async () => {
   await app.boot()
@@ -294,21 +312,23 @@ const header = computed(() => TITLES[view.value])
             :checking="p23.checking"
             :busy="busy"
             :bitbrowser-online="p4.status?.online === true"
+            :bitbrowser-offline="p4.apiOffline"
             :sidecar-running="state.status?.phase === 'running'"
             :unbound="p4.unbound"
             :loading-profiles="p4.loadingProfiles"
             :syncing="p4.syncing"
             :launching="p4.launching"
             :launch-block="p4.launchBlock"
-            @save="saveSlot"
-            @remove="phase23.removeSlot($event)"
+            :save-slot="saveSlot"
+            :remove-slot="removeSlot"
+            :import-profiles="importBitbrowserProfiles"
+            :load-bind-options="loadBindOptions"
+            :probe-slot-port="probeSlotPort"
             @toggle-transit="(id: string, val: boolean) => phase23.toggleTransit(id, val)"
             @check="phase23.runCompliance($event)"
             @apply-config="phase23.applyConfig()"
-            @probe-port="probeSlotPort"
             @open-sync="phase4.loadUnbound()"
             @refresh-unbound="phase4.loadUnbound()"
-            @import-profiles="importBitbrowserProfiles"
             @sync-proxy="phase4.syncProxy($event)"
             @launch="(id: string, force: boolean) => phase4.launch(id, force)"
             @dismiss-block="phase4.dismissLaunchBlock()"
