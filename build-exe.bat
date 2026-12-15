@@ -68,7 +68,7 @@ echo 正在执行 electron-builder ...
 call npx electron-builder --win --x64
 if errorlevel 1 (
   echo.
-  echo 请向上翻看以 ⨯ 开头的几行，那是 NSIS 编译器的原始错误，不是下面的 spawn 堆栈。
+  echo 请向上翻看以叉号开头的几行，那是 NSIS 编译器的原始错误，不是下面的 spawn 堆栈。
   set "FAIL_MSG=[错误] electron-builder 打包失败，已中止。"
   goto :fail
 )

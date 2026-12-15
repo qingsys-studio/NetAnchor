@@ -1,7 +1,13 @@
 ; Upgrade deletes $INSTDIR after moving it aside. That takes runtime\db, backups and logs with it.
 ; Close the app first, copy those three directories to %TEMP%, then copy them back once the new files are in place.
+;
+; Defining customCheckAppRunning makes allowOnlyOneInstallerInstance.nsh skip its own
+; getProcessInfo include and "Var pid". Those are required by _CHECK_APP_RUNNING.
 
 !ifndef BUILD_UNINSTALLER
+
+!include "getProcessInfo.nsh"
+Var pid
 
 !macro StashRuntimeDir NAME
   IfFileExists "$INSTDIR\runtime\${NAME}\*.*" 0 stash_skip_${NAME}
